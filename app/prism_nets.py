@@ -132,18 +132,9 @@ def band_parts(label: str, cols: list[float], length: float, max_w: float, max_h
     return out
 
 
-def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float, picture=None) -> list[Part]:
-    """ふた。用紙に入らないときは升目に切って、右と下の切り口に のりしろを付ける（となりの部品の うらに貼る）"""
+def _grid_pieces(poly, nx, ny):
     xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
-    def part(name, piece, tabs=()):
-        deco = (lambda dx, dy: picture(dx, dy, piece)) if picture else None
-        return poly_part(name, [piece], fill, tab_edges=tabs, decorate=deco)
-
-    if x1 - x0 <= max_w - 2 and y1 - y0 <= max_h - 2:
-        return [part(label, poly)]
-    nx = max(1, math.ceil((x1 - x0) / (max_w - TAB - 2)))
-    ny = max(1, math.ceil((y1 - y0) / (max_h - TAB - 2)))
     cw, ch = (x1 - x0) / nx, (y1 - y0) / ny
     pieces = []
     for j in range(ny):
@@ -160,6 +151,38 @@ def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float, picture=N
                     if math.dist(a, b) > 1.0:
                         tabs.append((a, b))
             pieces.append((piece, tabs))
+    return pieces, cw, ch
+
+
+def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float, picture=None) -> list[Part]:
+    """ふた。用紙に入らないときは升目に切って、右と下の切り口に のりしろを付ける（となりの部品の うらに貼る）。
+    向き（そのまま・90度回す）と分け方は、用紙の枚数がいちばん少なくなるものを選ぶ。
+    picture(dx, dy, piece, rot) は面の模様（rot=1 なら 90度回した部品）"""
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    if max(xs) - min(xs) <= max_w - 2 and max(ys) - min(ys) <= max_h - 2:
+        deco = (lambda dx, dy: picture(dx, dy, poly, 0)) if picture else None
+        return [poly_part(label, [poly], fill, decorate=deco)]
+    best = None
+    for rot in (0, 1):
+        shape = poly if rot == 0 else [(-y, x) for x, y in poly]
+        sx = max(p[0] for p in shape) - min(p[0] for p in shape)
+        sy = max(p[1] for p in shape) - min(p[1] for p in shape)
+        nx0 = max(1, math.ceil(sx / (max_w - TAB - 2)))
+        ny0 = max(1, math.ceil(sy / (max_h - TAB - 2)))
+        for nx in range(nx0, nx0 + 3):
+            for ny in range(ny0, ny0 + 3):
+                pw, ph = sx / nx + TAB + 2, sy / ny + TAB + 2
+                per = max(1, int((max_w + GAP) // (pw + GAP))) * max(1, int((max_h + GAP) // (ph + GAP)))
+                key = (math.ceil(nx * ny / per) + (nx * ny) / 1000, nx * ny)
+                if best is None or key < best[0]:
+                    best = (key, rot, shape, nx, ny)
+    _, rot, shape, nx, ny = best
+    pieces, _, _ = _grid_pieces(shape, nx, ny)
+
+    def part(name, piece, tabs=()):
+        deco = (lambda dx, dy: picture(dx, dy, piece, rot)) if picture else None
+        return poly_part(name, [piece], fill, tab_edges=tabs, decorate=deco)
+
     if len(pieces) == 1:
         return [part(label, pieces[0][0])]
     return [part(f"{label}（{k + 1}/{len(pieces)}）", piece, tabs) for k, (piece, tabs) in enumerate(pieces)]
@@ -189,9 +212,89 @@ def _rgb(hex_color: str) -> tuple[int, int, int]:
     return int(hex_color[1:3], 16), int(hex_color[3:5], 16), int(hex_color[5:7], 16)
 
 
+BLOCK_NAMES = {1: [""], 2: ["下の段", "上の段"], 3: ["下の段", "まん中の段", "上の段"]}
+
+
+def _block_parts(prism, numbers, block, color, max_w, max_h, marks=(), bottom=True):
+    """1段（1本のつつ）の部品: まわりの帯と、ふた2枚。marks は上のふたに かく、上の段を貼る位置 [(多角形, 文字)]"""
+    band_no, cap_a, cap_b = numbers
+    poly = prism.polygon
+    n = len(poly)
+    cols = [math.dist(poly[i], poly[(i + 1) % n]) for i in range(n)]
+    fills = [color(m) for m in prism.side_materials]
+    length = prism.length
+    pattern = prism.pattern if prism.pattern is not None and len(prism.pattern.names) < 255 else None
+    if pattern is not None:
+        palette = [_rgb(color(m)) for m in pattern.names] + [_rgb(DEFAULT_FILL)]
+        px = pattern.pixel
+
+        def indexed(img):
+            return np.where(img < 0, len(pattern.names), img)
+
+        def paint(x0, y0, w, h):
+            """帯の (x0, y0) から幅 w・高さ h の所の模様（帯の座標）"""
+            c0, r0 = max(0, int(x0 / px)), max(0, int(y0 / px))
+            c1, r1 = int(math.ceil((x0 + w) / px)), int(math.ceil((y0 + h) / px))
+            return _image(indexed(pattern.band[r0:r1, c0:c1]), palette, c0 * px, r0 * px, px)
+    else:
+        def paint(x0, y0, w, h):
+            out, x = [], 0.0
+            for c, fill in zip(cols, fills):
+                if x + c > x0 and x < x0 + w:
+                    out.append(f'<rect x="{f(x)}" y="{f(y0)}" width="{f(c)}" height="{f(h)}" fill="{fill}"/>')
+                x += c
+            return "".join(out)
+
+    def cap_deco(img, flip, cap_marks=()):
+        """ふたの模様と、上の段を貼る位置の点線（部品の形で切り取る）"""
+        if pattern is None and not cap_marks:
+            return None
+
+        def draw(dx, dy, piece, rot=0):
+            dx0, dy0 = dx, dy
+            dx = dy = 0.0  # 模様は元の向きで描き、あとで 90度回す（rot=1）
+            inner = ""
+            if pattern is not None:
+                u0, v1 = pattern.cap_origin
+                h = img.shape[0] * px
+                y = (v1 - h) if flip else -v1
+                inner += _image(indexed(img[::-1] if flip else img), palette, u0 + dx, y + dy, px)
+            for mark, text in cap_marks:
+                pts = " ".join(f"{f(x + dx)},{f(y_ + dy)}" for x, y_ in mark)
+                cx = sum(x for x, _ in mark) / len(mark) + dx
+                cy = sum(y_ for _, y_ in mark) / len(mark) + dy
+                inner += (f'<polygon points="{pts}" fill="#ffffff" fill-opacity="0.35" stroke="#d04a02" '
+                          f'stroke-width="0.6" stroke-dasharray="2 1.2"/>'
+                          f'<text x="{f(cx)}" y="{f(cy)}" class="label" text-anchor="middle" '
+                          f'style="font-size:4px;fill:#d04a02">{text}</text>')
+            cid = f"cap{next(_clip_ids)}"
+            pts = " ".join(f"{f(x + dx0)},{f(y_ + dy0)}" for x, y_ in piece)
+            turn = " matrix(0 1 -1 0 0 0)" if rot else ""
+            return (f'<clipPath id="{cid}"><polygon points="{pts}"/></clipPath><g clip-path="url(#{cid})">'
+                    f'<g transform="translate({f(dx0)} {f(dy0)}){turn}">{inner}</g></g>')
+        return draw
+
+    prefix = f"{block}の" if block else ""
+    parts = band_parts(f"{band_no} {prefix}まわりの帯", cols, length, max_w, max_h, paint)
+    # 帯の上のはし（①の1番目）から見て反時計回り。SVG は y が下向きなので、上のふたは v を反転して描く
+    top_end = 1 if prism.top_hi else 0
+    top_poly = [(u, -v) for u, v in poly]
+    bottom_poly = [(u, v) for u, v in poly]
+    top_marks = [([(u, -v) for u, v in mp], text) for mp, text in marks]
+    parts += cap_parts(f"{cap_a} {prefix}ふたA（上）" if block else f"{cap_a} ふたA", top_poly,
+                       color(prism.cap_materials[top_end]), max_w, max_h,
+                       cap_deco(pattern.caps[top_end] if pattern else None, False, top_marks))
+    if bottom:
+        parts += cap_parts(f"{cap_b} {prefix}ふたB（下）" if block else f"{cap_b} ふたB", bottom_poly,
+                           color(prism.cap_materials[1 - top_end]), max_w, max_h,
+                           # 下を向いたふた（建物の床）は見えないので、模様を印刷しない
+                           None if prism.axis == 1 else cap_deco(pattern.caps[1 - top_end] if pattern else None, True))
+    return parts
+
+
 def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str, detail: str = "kids") -> dict:
     try:
-        prism = paper_shape.build_prism(obj, along_length=kind == "vehicle", detail=detail, pattern=True)
+        prisms = paper_shape.build_shape(obj, along_length=kind == "vehicle", detail=detail, pattern=True)
         colors = parse_mtl(mtl.encode("utf-8")) if mtl else {}
     except MeshError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -201,74 +304,46 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
         return _lighten(c) if c else DEFAULT_FILL
 
     max_w, max_h = usable(paper)
-    poly = prism.polygon
-    n = len(poly)
-    cols = [math.dist(poly[i], poly[(i + 1) % n]) for i in range(n)]
-    fills = [color(m) for m in prism.side_materials]
-    length = prism.length
-
-    pattern = prism.pattern
-    if pattern is not None and len(pattern.names) < 255:
-        palette = [_rgb(color(m)) for m in pattern.names] + [_rgb(DEFAULT_FILL)]
-        none = len(pattern.names)
-        px = pattern.pixel
-
-        def indexed(img):
-            return np.where(img < 0, none, img)
-
-        def paint(x0, y0, w, h):
-            """帯の (x0, y0) から幅 w・高さ h の所の模様（帯の座標）"""
-            c0, r0 = max(0, int(x0 / px)), max(0, int(y0 / px))
-            c1, r1 = int(math.ceil((x0 + w) / px)), int(math.ceil((y0 + h) / px))
-            return _image(indexed(pattern.band[r0:r1, c0:c1]), palette, c0 * px, r0 * px, px)
-
-        def cap_picture(img, flip):
-            u0, v1 = pattern.cap_origin
-            h = img.shape[0] * px
-            pic = indexed(img[::-1] if flip else img)
-            y = (v1 - h) if flip else -v1
-
-            def draw(dx, dy, piece):
-                cid = f"cap{next(_clip_ids)}"
-                pts = " ".join(f"{f(x + dx)},{f(y_ + dy)}" for x, y_ in piece)
-                return (f'<clipPath id="{cid}"><polygon points="{pts}"/></clipPath>'
-                        f'<g clip-path="url(#{cid})">{_image(pic, palette, u0 + dx, y + dy, px)}</g>')
-            return draw
-    else:
-        pattern = None
-
-        def paint(x0, y0, w, h):
-            out, x = [], 0.0
-            for c, fill in zip(cols, fills):
-                if x + c > x0 and x < x0 + w:
-                    out.append(f'<rect x="{f(x)}" y="{f(y0)}" width="{f(c)}" height="{f(h)}" fill="{fill}"/>')
-                x += c
-            return "".join(out)
-
-    band, cap_a, cap_b = circled(1), circled(2), circled(3)
+    count = len(prisms)
+    names = BLOCK_NAMES.get(count) or [f"{k + 1}段目" for k in range(count)]
+    # 上の段は、下の段のふたの上に のりしろで直接貼るので、下のふたは作らない（見えない所の紙を減らす）
+    numbers, no = [], 0
+    for k in range(count):
+        need = 3 if k == 0 else 2
+        numbers.append(tuple(circled(no + i + 1) for i in range(need)) + (("",) if need == 2 else ()))
+        no += need
     parts: list[Part] = []
-    parts += band_parts(f"{band} まわりの帯", cols, length, max_w, max_h, paint)
-    # 帯の上のはし（①の1番目）から見て反時計回り。SVG は y が下向きなので、上のふたは v を反転して描く
-    top_end = 1 if prism.axis == 2 else 0
-    top_poly = [(u, -v) for u, v in poly]
-    bottom_poly = [(u, v) for u, v in poly]
-    parts += cap_parts(f"{cap_a} ふたA", top_poly, color(prism.cap_materials[top_end]), max_w, max_h,
-                       cap_picture(pattern.caps[top_end], False) if pattern else None)
-    parts += cap_parts(f"{cap_b} ふたB", bottom_poly, color(prism.cap_materials[1 - top_end]), max_w, max_h,
-                       cap_picture(pattern.caps[1 - top_end], True) if pattern else None)
+    for k, prism in enumerate(prisms):
+        marks = []
+        if k + 1 < count:
+            up = prisms[k + 1]
+            marks = [(up.polygon, f"ここに{numbers[k + 1][0]}の{names[k + 1]}")]
+        parts += _block_parts(prism, numbers[k], names[k], color, max_w, max_h, marks, bottom=k == 0)
 
-    split = [n for n in (band, cap_a, cap_b) if any(p.label.startswith(n) and "（" in p.label for p in parts)]
+    split = sorted({p.label.split(" ")[0] for p in parts if "（" in p.label.split(" ", 1)[1].replace("（上）", "").replace("（下）", "")})
     steps = list(COMMON_STEPS)
     if split:
         steps.append(f"{'・'.join(split)}は いくつかに分かれています。右と下の のりしろを となりの部品の "
                      "ふちの うらに貼って、1つに つなぎます（番号のあとの（2/4）や（1段目・3/8）が、何段目の何枚目かです）。")
-    steps += [
-        f"{band}を点線で折って、{cap_a}・{cap_b}と同じ形の つつにし、右はしの のりしろで とじます。",
-        f"上と下の のりしろを 内がわに折り、帯の上がわに{cap_a}、下がわに{cap_b}を 貼って ふたをします。",
-        "細かい出っぱり（手すり・アンテナ・車輪など）は省いています。紙や つまようじで 足しても楽しいです。",
-    ]
+    for k, (band_no, cap_a, cap_b) in enumerate(numbers):
+        head = f"{names[k]}: " if count > 1 else ""
+        if cap_b:
+            steps += [
+                f"{head}{band_no}を点線で折って、{cap_a}・{cap_b}と同じ形の つつにし、右はしの のりしろで とじます。",
+                f"上と下の のりしろを 内がわに折り、帯の上がわに{cap_a}、下がわに{cap_b}を 貼って ふたをします。",
+            ]
+        else:
+            steps += [
+                f"{head}{band_no}を点線で折って、{cap_a}と同じ形の つつにし、右はしの のりしろで とじます。"
+                f"上の のりしろを 内がわに折って{cap_a}を貼り、下の のりしろは 外がわに折ります。",
+                f"{names[k]}の下の のりしろに のりを付けて、{names[k - 1]}のふた{numbers[k - 1][1]}に かいてある"
+                "点線の わくに合わせて貼ります。",
+            ]
+    steps.append("細かい出っぱり（手すり・アンテナ・車輪など）は省いています。紙や つまようじで 足しても楽しいです。")
     warnings = ["3Dモデルを、紙で組み立てやすい「つつ」の形にしました。細かい所は省いています"]
-    if prism.fill_ratio < 0.6:
+    if count > 1:
+        warnings.append(f"高さで形が変わるので、{count}つの段に分けました。下の段から作って、上に重ねます")
+    if prisms[0].fill_ratio < 0.55:
         warnings.append("元の形とはだいぶ違います。「忠実再現」も試してください")
     for p in parts:
         if p.w > max_w or p.h > max_h:
@@ -287,11 +362,12 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
         hint = "A3 で印刷すると枚数が減ります" if paper == "A4" else "時間をかけて ゆっくり作りましょう"
         warnings.append(f"大きな物なので、展開図が{len(pages)}枚になりました。{hint}")
     extra = block(MARGIN, MARGIN + HEADER + top)
-    title = f"{name}（{KIND_LABELS.get(kind, 'その他')}・{LEVEL_LABELS[detail]}・1/150・長さ{f(length)}mm）"
+    size = (f"高さ{f(sum(p.length for p in prisms))}mm" if count > 1 else f"長さ{f(prisms[0].length)}mm")
+    title = f"{name}（{KIND_LABELS.get(kind, 'その他')}・{LEVEL_LABELS[detail]}・1/150・{size}）"
     return {
         "pages": [page_svg(placed, title, paper, i + 1, len(pages), notice, extra if i == len(pages) - 1 else "")
                   for i, placed in enumerate(pages)],
         "warnings": warnings,
         "steps": steps,
-        "parts": 3,
+        "parts": sum(3 if k == 0 else 2 for k in range(count)),
     }

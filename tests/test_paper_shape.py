@@ -158,8 +158,10 @@ def test_pattern_shows_what_is_seen_from_outside():
     seen = pat.band == glass
     assert prism.axis == 2 and 0.02 < seen.mean() < 0.3
     # 窓は1つの面（はばの 20mm）の中だけにあり、ふたには ほとんど出ない
-    cols = np.nonzero(seen.sum(axis=0) > seen.shape[0] * 0.2)[0]
-    assert (cols.max() - cols.min() + 1) * pat.pixel < 25
+    per_col = seen.sum(axis=0)
+    win = int(25 / pat.pixel)
+    best = max(per_col[c:c + win].sum() for c in range(len(per_col)))
+    assert best >= per_col.sum() * 0.85  # 板のふちが となりの面に少し見えるのはよい
     assert all((cap == glass).mean() < 0.05 for cap in pat.caps)
 
 
@@ -185,4 +187,40 @@ def test_real_rtm_mansion():
     mtl = (fx / "rtm_mansion.mtl").read_text()
     res = prism_nets("マンション", "other", obj, mtl, "A3", "", "kids")
     assert len(res["pages"]) <= 12 and not any("収まりません" in w for w in res["warnings"])
+    assert res["parts"] == 5  # 駐車場の台と、タワーの2段
     assert "data:image/png" in "".join(res["pages"])
+
+
+def tower_on_lot():
+    lot = trimesh.creation.box((300, 20, 200))
+    lot.apply_translation((0, 10, 0))
+    tower = trimesh.creation.box((120, 280, 90))
+    tower.apply_translation((-60, 160, -40))
+    return obj_of([(lot, "lot"), (tower, "tower")])
+
+
+def test_tower_on_lot_is_built_in_two_steps():
+    from app.paper_shape import build_shape
+    blocks = build_shape(tower_on_lot(), detail="kids")
+    assert len(blocks) == 2 and all(b.axis == 1 for b in blocks)
+    lot, tower = blocks
+    assert abs(lot.length - 20) < 8 and abs(tower.length - 280) < 8
+    xs = [p[1] for p in tower.polygon]  # (u, v) = (z, x)
+    assert abs((max(xs) - min(xs)) - 120) < 10
+    assert blocks[0].fill_ratio > 0.75  # 升目（約7mm）で測るので、ぴったり1にはならない
+
+
+def test_two_step_nets_show_where_to_glue():
+    from app.prism_nets import prism_nets
+    res = prism_nets("マンション", "building", tower_on_lot(), "", "A4", "", "kids")
+    svg = "".join(res["pages"])
+    assert res["parts"] == 5 and "ここに④の上の段" in svg and "下の段のまわりの帯" in svg
+    assert "上の段のふたB" not in svg  # 上の段の床は作らない
+    assert any("点線の わくに合わせて" in s for s in res["steps"])
+
+
+def test_simple_shapes_stay_one_piece():
+    from app.paper_shape import build_shape
+    assert len(build_shape(train_car(), along_length=True)) == 1
+    box = trimesh.creation.box((100, 60, 40))
+    assert len(build_shape(obj_of([(box, "wall")]))) == 1

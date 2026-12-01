@@ -14,6 +14,7 @@ numpy だけを使う（サーバーのメモリ 512MB の中で動くように�
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -338,6 +339,21 @@ DETAIL = {
 }
 
 
+def _snap_square(poly: list[tuple[float, float]], deg: float = 6.0) -> list[tuple[float, float]]:
+    """ほとんど縦・横の辺（deg 度以内）を、ぴったり縦・横にする（ブロックの建物の外形は直角が多い）"""
+    pts = [list(p) for p in poly]
+    lim = math.tan(math.radians(deg))
+    for _ in range(3):
+        for i in range(len(pts)):
+            a, b = pts[i], pts[(i + 1) % len(pts)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            if abs(dx) > 1e-9 and abs(dy) <= abs(dx) * lim:
+                a[1] = b[1] = (a[1] + b[1]) / 2
+            elif abs(dy) > 1e-9 and abs(dx) <= abs(dy) * lim:
+                a[0] = b[0] = (a[0] + b[0]) / 2
+    return [(float(x), float(y)) for x, y in pts]
+
+
 def outline_polygon(points: np.ndarray, size: float, detail: str = "adult") -> list[tuple[float, float]]:
     """升目の階段の外形を、少ない角の多角形にする（反時計回り）"""
     d = DETAIL[detail]
@@ -360,7 +376,8 @@ def outline_polygon(points: np.ndarray, size: float, detail: str = "adult") -> l
                 clean.append(p)
         clean = _drop_short_edges(clean, min_edge)
         if 3 <= len(clean) <= max_corners and _simple(clean):
-            return clean
+            snapped = _snap_square(clean)
+            return snapped if _simple(snapped) and abs(_area(snapped)) > abs(_area(clean)) * 0.9 else clean
         tol *= 1.3
     lo, hi = points.min(axis=0), points.max(axis=0)
     return [(lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])]
@@ -375,6 +392,8 @@ class Prism:
     cap_materials: tuple[str, str]
     fill_ratio: float              # 元の形の体積 ÷ つつの体積（形の近さの目安）
     pattern: "Pattern | None" = None  # 面に印刷する模様（外から見た元のモデルの色）
+    lo: float = 0.0                # 押し出す向きの始まり(mm)。段に分けたときの位置
+    top_hi: bool = True            # 帯の上のはしが、押し出す向きの大きい方か
 
 
 @dataclass
@@ -437,7 +456,8 @@ def _zbuffer(col: np.ndarray, row: np.ndarray, depth: np.ndarray, lab: np.ndarra
     return img
 
 
-def _pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, top_hi, side, caps) -> Pattern:
+def _pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, top_hi, side, caps,
+             clip: tuple[float, float] | None = None) -> Pattern:
     tri = verts[faces]
     area = float(np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1).sum() / 2)
     perimeter = sum(float(np.hypot(b[0] - a[0], b[1] - a[1])) for a, b in zip(poly, poly[1:] + poly[:1]))
@@ -449,6 +469,9 @@ def _pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, to
     pixel = max(pixel, (area / PATTERN_POINTS * 2.5) ** 0.5)
     count = int(min(PATTERN_POINTS, max(20_000, area / pixel ** 2 * 3)))
     pts, labs = _surface_points(tri, face_label, count)
+    if clip:
+        keep = (pts[:, axis] >= clip[0]) & (pts[:, axis] <= clip[1])
+        pts, labs = pts[keep], labs[keep]
     u, v, w = pts[:, u_ax], pts[:, v_ax], pts[:, axis]
     t = (hi - w) if top_hi else (w - lo)
     bw, bh = max(1, int(np.ceil(perimeter / pixel))), max(1, int(np.ceil(length / pixel)))
@@ -487,32 +510,62 @@ def _pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, to
     return Pattern(names, pixel, band, (ends[0], ends[1]), (u0, v1))
 
 
-def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult", pattern: bool = False) -> Prism:
-    """along_length: 車両のように、いちばん長い横の向きに押し出す（断面＝前から見た形）"""
+#: 断面の向き (u, v)。(u, v, 押し出す向き) が右手系なら上のはし（大きい方）から見て反時計回り
+UV_AXES = {0: (2, 1), 1: (2, 0), 2: (0, 1)}
+#: 帯の上のはしが、押し出す向きの大きい方か（x だけ小さい方。(z, y, x) は左手系なので）
+TOP_HI = {0: False, 1: True, 2: True}
+
+
+@dataclass
+class _Model:
+    verts: np.ndarray
+    faces: np.ndarray
+    face_label: np.ndarray
+    names: list[str]
+    solid: np.ndarray
+    surf_points: np.ndarray
+    surf_labels: np.ndarray
+    origin: np.ndarray
+    pitch: float
+
+
+def _load(obj_text: str) -> _Model:
     verts, faces, mats = parse_obj_text(obj_text)
     names = sorted(set(mats))
     face_label = np.asarray([names.index(m) for m in mats], dtype=np.int64)
     solid, surf_points, surf_labels = solid_cells(verts, faces, labels=face_label)
-    if along_length:
-        span = verts.max(axis=0) - verts.min(axis=0)
-        axis = 0 if span[0] >= span[2] else 2
-    else:
-        axis = best_axis(solid)
-    # 断面の向き (u, v)。u→v が反時計回りに見えるのは、x・y 軸では小さい方のはし、z 軸では大きい方のはし
-    u_ax, v_ax = {0: (2, 1), 1: (0, 2), 2: (0, 1)}[axis]
+    lo = verts.min(axis=0)
+    pitch = cell_pitch(verts.max(axis=0) - lo, DEFAULT_RESOLUTION)
+    return _Model(verts, faces, face_label, names, solid, surf_points, surf_labels, lo - 2 * pitch, pitch)
+
+
+def _make_prism(m: _Model, axis: int, detail: str, span: tuple[float, float] | None = None,
+                pattern: bool = False) -> Prism:
+    """axis の向きに押し出した「つつ」。span があれば、その範囲（押し出す向きの mm）だけを1段として作る"""
+    verts, faces = m.verts, m.faces
+    u_ax, v_ax = UV_AXES[axis]
+    full = (float(verts[:, axis].min()), float(verts[:, axis].max()))
+    lo, hi = span or full
+    faces_in = faces
+    if span:
+        # 外形はこの段の中の面だけから（境目の面は上の段のふた・下の段の床なので、下の段に入れる）
+        eps = m.pitch * 0.5
+        c = verts[faces][:, :, axis].mean(axis=1)
+        inside = (c > lo + eps if lo > full[0] + 1e-6 else c >= lo - eps) & (c <= hi + eps)
+        faces_in = faces[inside]
+        if not len(faces_in):
+            faces_in = faces
     verts2 = verts[:, [u_ax, v_ax]]
-    mask, origin, pitch = _shadow_mask(verts2, faces)
+    mask, origin, pitch = _shadow_mask(verts2, faces_in)
     loop = np.asarray(_largest_loop(mask), dtype=float) * pitch + origin
     size = float(np.ptp(verts2, axis=0).max())
     poly = outline_polygon(loop, size, detail)
-    lo, hi = float(verts[:, axis].min()), float(verts[:, axis].max())
     length = hi - lo
 
     # 色: 帯の面ごとに、その面の上の何か所かで いちばん近い表面の升目のマテリアル
-
     def nearest(points3: np.ndarray) -> str:
-        d = ((points3[:, None, :] - surf_points[None, :, :]) ** 2).sum(axis=2)
-        picks = [names[i] for i in surf_labels[d.argmin(axis=1)] if i >= 0]
+        d = ((points3[:, None, :] - m.surf_points[None, :, :]) ** 2).sum(axis=2)
+        picks = [m.names[i] for i in m.surf_labels[d.argmin(axis=1)] if i >= 0]
         return max(set(picks), key=picks.count) if picks else ""
 
     def at(u, v, w):
@@ -530,12 +583,159 @@ def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult"
     cv = sum(p[1] for p in poly) / len(poly)
     caps = tuple(nearest(np.asarray([at(cu + (p[0] - cu) * 0.5, cv + (p[1] - cv) * 0.5, w) for p in poly]))
                  for w in (lo, hi))
-    present = solid.any(axis=tuple(a for a in range(3) if a != axis)).sum()
-    ratio = float(solid.sum()) / float(max(1, solid.any(axis=axis).sum() * present))
-    # 帯の上のはし: x・y 軸では小さい方、z 軸では大きい方（そこから見て断面が反時計回り）
-    pat = (_pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, axis == 2, side, caps)
-           if pattern else None)
-    return Prism(axis, poly, length, side, caps, ratio, pat)
+    pat = None
+    if pattern:
+        keep = faces
+        if span:
+            # この段の高さの所の面だけを見る（上の段の壁が、下の段の模様に写らないように）
+            eps = m.pitch * 0.5
+            ys = verts[faces][:, :, axis]
+            keep = faces[(ys.max(axis=1) >= lo - eps) & (ys.min(axis=1) <= hi + eps)]
+            labels = m.face_label[(ys.max(axis=1) >= lo - eps) & (ys.min(axis=1) <= hi + eps)]
+        else:
+            labels = m.face_label
+        pat = _pattern(verts, keep, labels, m.names, axis, u_ax, v_ax, poly, lo, hi, TOP_HI[axis], side, caps,
+                       clip=(lo - m.pitch * 0.5, hi + m.pitch * 0.5) if span else None)
+    return Prism(axis, poly, length, side, caps, 1.0, pat, lo, TOP_HI[axis])
+
+
+def _inside(points: np.ndarray, poly) -> np.ndarray:
+    """点（N×2）が多角形の中か（偶奇判定）"""
+    x, y = points[:, 0], points[:, 1]
+    out = np.zeros(len(points), dtype=bool)
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if y1 == y2:
+            continue
+        cross = ((y1 > y) != (y2 > y)) & (x < x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+        out ^= cross
+    return out
+
+
+def _occupancy(m: _Model, prisms: list[Prism]) -> np.ndarray:
+    """つつ（何段でも）が埋める升目"""
+    shape = m.solid.shape
+    idx = np.indices(shape).reshape(3, -1).T
+    centers = m.origin + (idx + 0.5) * m.pitch
+    occ = np.zeros(len(idx), dtype=bool)
+    for p in prisms:
+        u_ax, v_ax = UV_AXES[p.axis]
+        w = centers[:, p.axis]
+        band = (w >= p.lo) & (w <= p.lo + p.length)
+        sel = np.nonzero(band)[0]
+        occ[sel[_inside(centers[sel][:, [u_ax, v_ax]], p.polygon)]] = True
+    return occ.reshape(shape)
+
+
+def _iou(m: _Model, prisms: list[Prism]) -> float:
+    occ = _occupancy(m, prisms)
+    union = (occ | m.solid).sum()
+    return float((occ & m.solid).sum()) / float(union) if union else 0.0
+
+
+def _layers(m: _Model, max_blocks: int) -> list[tuple[float, float]]:
+    """高さ（y）で、横の形が大きく変わる所で分けた段（下から）。段の数は max_blocks まで"""
+    solid = m.solid
+    ks = [k for k in range(solid.shape[1]) if solid[:, k, :].any()]
+    if not ks:
+        return []
+    groups: list[list[int]] = [[ks[0]]]
+    for k in ks[1:]:
+        prev = solid[:, groups[-1][-1], :]
+        cur = solid[:, k, :]
+        inter, union = (prev & cur).sum(), (prev | cur).sum()
+        if union and inter / union < 0.75:
+            groups.append([k])
+        else:
+            groups[-1].append(k)
+    vol = [int(solid[:, g, :].sum()) for g in groups]
+
+    def similar(a, b):
+        ma, mb = solid[:, a, :].any(axis=1), solid[:, b, :].any(axis=1)
+        u = (ma | mb).sum()
+        return (ma & mb).sum() / u if u else 1.0
+
+    # 小さい段（体積 4% 未満）と、多すぎる段は、となりと似ている方へまとめる
+    while len(groups) > 1:
+        total = sum(vol)
+        small = [i for i, v in enumerate(vol) if v < total * 0.04]
+        if len(groups) <= max_blocks and not small:
+            break
+        if small:
+            i = min(small, key=lambda i: vol[i])
+            cands = [j for j in (i - 1, i + 1) if 0 <= j < len(groups)]
+            j = max(cands, key=lambda j: similar(groups[i], groups[j]))
+        else:
+            i = max(range(len(groups) - 1), key=lambda i: similar(groups[i], groups[i + 1]))
+            j = i + 1
+        a, b = sorted((i, j))
+        groups[a] = groups[a] + groups[b]
+        vol[a] += vol[b]
+        del groups[b], vol[b]
+    y0, y1 = float(m.verts[:, 1].min()), float(m.verts[:, 1].max())
+    spans = []
+    for g in groups:
+        lo = max(y0, m.origin[1] + min(g) * m.pitch)
+        hi = min(y1, m.origin[1] + (max(g) + 1) * m.pitch)
+        spans.append((lo, hi))
+    # となりどうしをすき間なくつなぐ
+    for i in range(len(spans) - 1):
+        mid = (spans[i][1] + spans[i + 1][0]) / 2
+        spans[i], spans[i + 1] = (spans[i][0], mid), (mid, spans[i + 1][1])
+    spans[0], spans[-1] = (y0, spans[0][1]), (spans[-1][0], y1)
+    return spans
+
+
+#: むずかしさごとの、段の数の上限と、段を1つ増やすのに要る一致度の伸び
+MAX_BLOCKS = {"kids": 2, "adult": 3}
+BLOCK_GAIN = 0.03
+
+
+def build_shape(obj_text: str, along_length: bool = False, detail: str = "adult",
+                pattern: bool = False) -> list[Prism]:
+    """紙で作る「つつ」の組（下の段から）。1本のつつと、高さで分けた段の、元の形に近い方を選ぶ。
+    車両（along_length）はいつも、長さの向きの1本"""
+    m = _load(obj_text)
+    if along_length:
+        span = m.verts.max(axis=0) - m.verts.min(axis=0)
+        single = _make_prism(m, 0 if span[0] >= span[2] else 2, detail, pattern=pattern)
+        single.fill_ratio = _iou(m, [single])
+        return [single]
+    # 大人向けは、角の多い外形が かえって元の形から離れることがあるので、少ない角の外形とも比べる
+    details = [detail, "kids"] if detail != "kids" else ["kids"]
+    axis = best_axis(m.solid)
+    best, score, used = None, -1.0, detail
+    for d in details:
+        single = _make_prism(m, axis, d)
+        s = _iou(m, [single])
+        if s > score + 0.005:
+            best, score, used = [single], s, d
+    spans = _layers(m, MAX_BLOCKS.get(detail, 2))
+    if len(spans) > 1:
+        for d in details:
+            blocks = [_make_prism(m, 1, d, span) for span in spans]
+            s = _iou(m, blocks)
+            if s > score + BLOCK_GAIN * (len(blocks) - len(best)) + 0.005:
+                best, score, used = blocks, s, d
+    if pattern:
+        best = [_make_prism(m, p.axis, used, (p.lo, p.lo + p.length) if len(best) > 1 else None, pattern=True)
+                for p in best]
+    for p in best:
+        p.fill_ratio = score
+    return best
+
+
+def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult", pattern: bool = False) -> Prism:
+    """1本の「つつ」。along_length: 車両のように、いちばん長い横の向きに押し出す（断面＝前から見た形）"""
+    m = _load(obj_text)
+    if along_length:
+        span = m.verts.max(axis=0) - m.verts.min(axis=0)
+        axis = 0 if span[0] >= span[2] else 2
+    else:
+        axis = best_axis(m.solid)
+    p = _make_prism(m, axis, detail, pattern=pattern)
+    present = m.solid.any(axis=tuple(a for a in range(3) if a != axis)).sum()
+    p.fill_ratio = float(m.solid.sum()) / float(max(1, m.solid.any(axis=axis).sum() * present))
+    return p
 
 
 # ---- 忠実再現: 閉じていないモデルでも、升目で外側の殻を作り、平らな所をまとめて展開できる形にする ----
