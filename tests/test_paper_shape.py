@@ -93,3 +93,53 @@ def test_kids_outline_is_simpler_than_adult():
     obj = train_car()
     assert len(build_prism(obj, True, "kids").polygon) <= 8
     assert len(build_prism(obj, True, "kids").polygon) <= len(build_prism(obj, True, "adult").polygon)
+
+
+def big_l_building():
+    """RTM の大きなマンションのような、L字の高い建物（27×41×39cm）"""
+    a = trimesh.creation.box((270, 390, 300))
+    a.apply_translation((0, 195, 0))
+    b = trimesh.creation.box((120, 390, 110))
+    b.apply_translation((-75, 195, 205))
+    return obj_of([(a, "c487830"), (b, "c484848")])
+
+
+def test_big_building_caps_and_band_fit_the_paper(monkeypatch):
+    from app.prism_nets import prism_nets
+    from app.senrolab import usable
+    obj = big_l_building()
+    for paper in ("A4", "A3"):
+        max_w, max_h = usable(paper)
+        res = prism_nets("マンション", "other", obj, "", paper, "", "kids")
+        assert not any("収まりません" in w for w in res["warnings"]), res["warnings"]
+        assert "ふたA（1/" in "".join(res["pages"]) and "段目" in "".join(res["pages"])
+        assert any("分かれています" in s for s in res["steps"])
+        assert len(res["pages"]) <= 30
+    a4 = prism_nets("マンション", "other", obj, "", "A4", "", "kids")
+    a3 = prism_nets("マンション", "other", obj, "", "A3", "", "kids")
+    assert len(a3["pages"]) < len(a4["pages"])
+    assert any("A3 で印刷すると" in w for w in a4["warnings"])
+
+
+def test_cap_split_keeps_the_area():
+    from app.prism_nets import _area, _clip
+    poly = [(0, 0), (300, 0), (300, 100), (100, 100), (100, 400), (0, 400)]
+    pieces = [_clip(poly, x, y, x + 150, y + 200) for x in (0, 150) for y in (0, 200)]
+    assert sum(abs(_area(p)) for p in pieces if p) == abs(_area(poly))
+    assert [p for p in pieces if p] and not _clip(poly, 150, 200, 300, 400)
+
+
+def test_faithful_too_big_says_what_to_do(monkeypatch):
+    from app import handoff
+    from fastapi import HTTPException
+    from app.senrolab import TOO_MANY_PAGES
+
+    def too_many(_req):
+        raise HTTPException(422, TOO_MANY_PAGES)
+    monkeypatch.setattr(handoff, "generate_mesh", too_many)
+    monkeypatch.delenv("PAPERCRAFT_API_TOKEN", raising=False)
+    res = client.post("/v1/handoffs", json={
+        "source": "senrolab", "object": {"name": "マンション", "kind": "other", "length": 270, "width": 390,
+                                          "height": 300, "note": ""}, "obj": big_l_building()})
+    nets = client.get(res.json()["path"] + "/nets?level=faithful")
+    assert nets.status_code == 422 and "大人向け" in nets.text

@@ -53,6 +53,7 @@ GAP = 4.0
 TUNNEL_MIN_HEIGHT = 30.0
 TUNNEL_MIN_WIDTH = 40.0
 MAX_PAGES = 20
+TOO_MANY_PAGES = "展開図が20枚を超えます。3Dモデルを小さくするか、形を簡単にしてください"
 SCALE = 150
 
 COLORS = {
@@ -607,7 +608,7 @@ STYLE = (
     ".lamp{fill:#fff3b0;stroke:#777;stroke-width:0.15}"
     ".stripe{fill:#2f7d4f}"
     ".yellow{fill:#f2c200}"
-    ".label{font-size:3px;fill:#555;font-family:sans-serif}"
+    ".label{font-size:3px;fill:#444;font-family:sans-serif;paint-order:stroke;stroke:#fff;stroke-width:0.8px;stroke-linejoin:round}"
     ".head{font-size:4.2px;fill:#222;font-family:sans-serif;font-weight:bold}"
     ".note{font-size:2.8px;fill:#555;font-family:sans-serif}"
     ".step{font-size:3.3px;fill:#222;font-family:sans-serif}"
@@ -823,10 +824,13 @@ def generate_mesh(req: MeshNetsRequest) -> dict:
         raise HTTPException(422, str(exc)) from exc
     spec = ModelSpec(name=o.name, scale=SCALE, template="box",
                      width_m=0.05, depth_m=0.05, height_m=0.05, roof="flat", pitch_deg=0)
-    sheets = generator.page_jobs(spec, net.parts)
+    try:
+        sheets = generator.page_jobs(spec, net.parts)
+    except ValueError:
+        sheets = None
+    if sheets is None or len(sheets) + 1 > MAX_PAGES:
+        raise HTTPException(422, TOO_MANY_PAGES)
     total = len(sheets) + 1
-    if total > MAX_PAGES:
-        raise HTTPException(422, "展開図が20枚を超えます。3Dモデルを小さくするか、形を簡単にしてください")
     part_pages: dict[int, list[int]] = {}
     for index, sheet in enumerate(sheets, 2):
         for place in sheet["placements"]:

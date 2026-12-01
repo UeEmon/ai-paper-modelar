@@ -25,7 +25,8 @@ from . import paper_shape
 from .mesh_unfolder import MeshError
 from .prism_nets import prism_nets
 from .senrolab import (
-    KIND_LABELS, MeshNetsRequest, MeshObject, NetsRequest, SimObject, check_token, generate, generate_mesh,
+    KIND_LABELS, TOO_MANY_PAGES, MeshNetsRequest, MeshObject, NetsRequest, SimObject, check_token, generate,
+    generate_mesh,
 )
 
 router = APIRouter()
@@ -149,7 +150,13 @@ def _faithful(r: HandoffRequest) -> dict:
         shell = paper_shape.faithful_shell(r.obj)
     except MeshError as exc:
         raise HTTPException(422, str(exc)) from exc
-    result = mesh(shell)
+    try:
+        result = mesh(shell)
+    except HTTPException as exc:
+        if exc.detail == TOO_MANY_PAGES:
+            raise HTTPException(422, "「忠実再現」では展開図が20枚を超えます。「大人向け」「子供向け」を選ぶか、"
+                                     "置く大きさを小さくしてください") from exc
+        raise
     result["warnings"] = ["細かい所は 約1〜3mm の升目の大きさで まとめました（階段のような形になる所があります）"] + result["warnings"]
     return result
 
