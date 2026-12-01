@@ -19,8 +19,15 @@ SenroLab は「紙で作る」で利用者をこちらのページに渡す。Se
    本文は `/v1/nets` の `source`・`scale`・`object`・`notice` に、任意の `obj`（1MBまで）・`mtl` を足したもの。
    応答 `201 { "id", "path": "/s/<id>", "expires_at" }`
 4. SenroLab が `{PAPERCRAFT_PUBLIC_URL}/s/<id>` を新しいタブで開く
-5. ページ（`app/static/senrolab.html`）が `GET /s/<id>/data` と `GET /s/<id>/nets?shape=model|simple&paper=A4|A3` を呼び、
+5. ページ（`app/static/senrolab.html`）が `GET /s/<id>/data` と `GET /s/<id>/nets?shape=easy|model|simple&paper=A4|A3` を呼び、
    展開図を並べて印刷する。展開図は id・形・用紙ごとに1回だけ作って覚える
+   - `easy`（紙で作りやすい形。3Dモデルがあるときの既定）: 3Dモデルを升目にして中身を詰め、
+     いちばん元の形に近い向きに押し出した「つつ（角柱）」にする（`app/paper_shape.py`・`app/prism_nets.py`）。
+     部品は、まわりの帯とふた2枚の3つで、帯の面は元のモデルの近い所の色で塗る。車両（`kind: vehicle`）は長さの向きに押し出す。
+     RTM の車両・設置物（.ngto も）のように、細かい・重なった・閉じていないモデルでも作れる（三角形200,000まで、OBJ 1MBまで）
+   - `model`（3Dモデルの形のまま）: `/v1/mesh-nets` と同じ。閉じた三角形3,000以下のモデルだけ
+   - `simple`（かんたんな形）: `/v1/nets` と同じ。種類と寸法だけから作る
+   - 応答には `steps`（つくりかた）と `parts`（部品の数。ページで「むずかしさ」の目安に使う）も入る
 
 - id は推測できない乱数（`secrets.token_urlsafe(18)`）。預かった物はメモリだけに置き、24時間か、200件を超えたら古い順に消える。
 - 公開するのは `/s/` と `/health` だけ。`/v1/` とジェネレーター本体の画面は内部ネットワークだけ。
@@ -64,6 +71,7 @@ SenroLab は「紙で作る」で利用者をこちらのページに渡す。Se
 | `landmark` | 名所（塔・寺社・城など） | 箱形を基本に。形を工夫してもよい |
 | `mountain` | 山・丘 | 四角錐台など |
 | `water` | 川・海・湖 | 平らな板 |
+| `vehicle` | 車両 | 窓とドアを印刷した車体の帯と、丸い屋根 |
 | `other` | その他 | 箱形 |
 
 応答（200）:

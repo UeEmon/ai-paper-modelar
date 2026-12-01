@@ -21,6 +21,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .prism_nets import prism_nets
 from .senrolab import (
     KIND_LABELS, MeshNetsRequest, MeshObject, NetsRequest, SimObject, check_token, generate, generate_mesh,
 )
@@ -117,10 +118,10 @@ def data(handoff_id: str):
 
 @router.get("/s/{handoff_id}/nets")
 def nets(handoff_id: str, paper: Literal["A4", "A3"] = Query("A4"),
-         shape: Literal["model", "simple"] = Query("model")):
+         shape: Literal["model", "easy", "simple"] = Query("easy")):
     item = _get(handoff_id)
     r = item.req
-    if shape == "model" and not r.obj:
+    if shape in ("model", "easy") and not r.obj:
         shape = "simple"
     if shape == "model":
         paper = "A4"
@@ -128,7 +129,10 @@ def nets(handoff_id: str, paper: Literal["A4", "A3"] = Query("A4"),
     cached = item.nets.get(key)
     if cached is not None:
         return cached
-    if shape == "model":
+    if shape == "easy":
+        o = r.object
+        result = prism_nets(o.name, o.kind, r.obj, r.mtl, paper, r.notice)
+    elif shape == "model":
         o = r.object
         result = generate_mesh(MeshNetsRequest(
             source="senrolab", object=MeshObject(name=o.name, kind=o.kind, note=o.note),

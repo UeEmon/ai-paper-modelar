@@ -36,12 +36,17 @@ button:disabled{opacity:.5;cursor:wait}
 .warn{margin:8px 0 0;padding-left:20px;color:var(--sub);font-size:13px}
 .pages img{display:block;width:100%;max-width:210mm;margin:12px auto;background:#fff;border:1px solid var(--line);box-shadow:0 1px 4px rgba(0,0,0,.08)}
 .note{font-size:12px;color:var(--sub)}
+.level{display:inline-block;border-radius:999px;padding:2px 12px;font-weight:bold;font-size:14px;margin-right:8px}
+.level-easy{background:#e3f4e8;color:#1f6b3a}.level-mid{background:#fff4d6;color:#8a5a00}.level-hard{background:#fde8e3;color:#9a3412}
+ol.how{margin:8px 0 0;padding-left:22px}ol.how li{margin:2px 0}
+button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
 @page{size:A4;margin:0}
 @media print{
   body{background:#fff}
   main{max-width:none;padding:0}
   .no-print{display:none!important}
   .pages img{width:var(--paper-w,210mm);max-width:none;margin:0;border:0;box-shadow:none;page-break-after:always}
+  body.print-first .pages img:not(:first-child){display:none}
 }
 </style>
 </head>
@@ -70,6 +75,7 @@ button:disabled{opacity:.5;cursor:wait}
     <fieldset id="shapeSet">
       <legend>どんな形で作る？</legend>
       <div class="choices">
+        <label><input type="radio" name="shape" value="easy"> 紙で作りやすい形（おすすめ）</label>
         <label><input type="radio" name="shape" value="model"> 3Dモデルの形のまま</label>
         <label><input type="radio" name="shape" value="simple"> かんたんな形</label>
       </div>
@@ -90,10 +96,17 @@ button:disabled{opacity:.5;cursor:wait}
 
   <section class="card no-print" id="ready" hidden>
     <h2 id="readyTitle">できました</h2>
+    <p id="level"></p>
     <p>印刷するときは、倍率を<strong>「実際のサイズ」または「100%」</strong>にしてください。50mm の目盛りが定規で 50mm なら、ちょうど Nゲージ（1/150）の大きさです。</p>
-    <p>実線で切って、点線で折って、のりしろ（色の付いた帯）に のりを付けて貼ります。</p>
+    <p>実線で切って、点線で折って、のりしろ（灰色や薄い色の所）に のりを付けて貼ります。</p>
+    <p class="hint">はじめてなら、まず1枚目だけ ふつうの紙に試しに印刷して、50mm の目盛りを定規で確かめると安心です。</p>
     <div class="actions">
-      <button type="button" id="print">印刷する</button>
+      <button type="button" id="print">ぜんぶ印刷する</button>
+      <button type="button" class="sub" id="printFirst">1枚目だけ試しに印刷</button>
+    </div>
+    <div id="howBox" hidden>
+      <h2 style="margin-top:14px">つくりかた</h2>
+      <ol class="how" id="how"></ol>
     </div>
     <ul class="warn" id="warnings"></ul>
   </section>
@@ -137,11 +150,11 @@ button:disabled{opacity:.5;cursor:wait}
     p.textContent = `${info.kind_label}・Nゲージ（1/150）の大きさ：長さ ${fmt(info.length)}mm × 幅 ${fmt(info.width)}mm × 高さ ${fmt(info.height)}mm`;
     box.append(h, p);
 
-    const model = document.querySelector('input[name="shape"][value="model"]');
+    const easy = document.querySelector('input[name="shape"][value="easy"]');
     const simple = document.querySelector('input[name="shape"][value="simple"]');
     if (info.has_model) {
-      model.checked = true;
-      $("#shapeHint").textContent = "「3Dモデルの形のまま」は形がそっくりになりますが、部品が多くなることがあります。はじめてなら「かんたんな形」もおすすめです。";
+      easy.checked = true;
+      $("#shapeHint").textContent = "「紙で作りやすい形」は、3Dモデルを1つの向きから見た形の“つつ”にします（部品3つ）。「3Dモデルの形のまま」はそっくりですが、部品がとても多くなることがあります。「かんたんな形」は種類ごとの箱の形です。";
     } else {
       $("#shapeSet").hidden = true;
       simple.checked = true;
@@ -158,7 +171,7 @@ button:disabled{opacity:.5;cursor:wait}
     a3.disabled = shape === "model";
     if (a3.disabled && a3.checked) document.querySelector('input[name="paper"][value="A4"]').checked = true;
   }
-  document.querySelectorAll('input[name="shape"]').forEach((el) => el.addEventListener("change", syncPaper));
+  document.querySelectorAll('input[name="shape"]').forEach((el) => el.addEventListener("change", () => { syncPaper(); make(); }));
 
   async function make() {
     const shape = document.querySelector('input[name="shape"]:checked').value;
@@ -186,12 +199,27 @@ button:disabled{opacity:.5;cursor:wait}
       list.textContent = "";
       (data.warnings || []).forEach((w) => { const li = document.createElement("li"); li.textContent = w; list.appendChild(li); });
       $("#readyTitle").textContent = `できました（${data.paper}・${data.pages.length}枚）`;
+      const parts = Number(data.parts) || 0;
+      const level = $("#level");
+      level.textContent = "";
+      if (parts) {
+        const [cls, name, time] = parts <= 4 ? ["easy", "やさしい", "親子で 15〜30分くらい"]
+          : parts <= 10 ? ["mid", "ふつう", "30分〜1時間くらい"] : ["hard", "じっくり", "1時間以上。何回かに分けても大丈夫"];
+        const badge = document.createElement("span");
+        badge.className = `level level-${cls}`;
+        badge.textContent = `むずかしさ：${name}`;
+        level.append(badge, `部品 ${parts}こ・${time}`);
+      }
+      const how = $("#how");
+      how.textContent = "";
+      (data.steps || []).forEach((t) => { const li = document.createElement("li"); li.textContent = t; how.appendChild(li); });
+      $("#howBox").hidden = !(data.steps || []).length;
       $("#ready").hidden = false;
       $("#makeStatus").textContent = "";
     } catch (err) {
       $("#makeStatus").textContent = err.message;
       $("#makeStatus").className = "error";
-      if (shape === "model") $("#makeStatus").textContent += "（「かんたんな形」なら作れることがあります）";
+      if (shape !== "simple") $("#makeStatus").textContent += "（ほかの形なら作れることがあります）";
     } finally {
       btn.disabled = false;
     }
@@ -199,6 +227,11 @@ button:disabled{opacity:.5;cursor:wait}
 
   $("#make").addEventListener("click", make);
   $("#print").addEventListener("click", () => window.print());
+  $("#printFirst").addEventListener("click", () => {
+    document.body.classList.add("print-first");
+    window.print();
+  });
+  window.addEventListener("afterprint", () => document.body.classList.remove("print-first"));
   load().catch(() => showError($("#info"), "読み込めませんでした。時間をおいてもう一度開いてください。"));
 })();
 </script>

@@ -155,7 +155,7 @@ components:
     Kind:
       type: string
       description: 仮オブジェクトの種類
-      enum: [tunnel, bridge, viaduct, station, platform, building, landmark, mountain, water, other]
+      enum: [tunnel, bridge, viaduct, station, platform, building, landmark, mountain, water, vehicle, other]
       x-enum-descriptions:
         tunnel: トンネル。線路をまたぐ。length は覆う線路の長さ、width は覆いの幅、height は高さ
         bridge: 鉄橋。線路をまたぐ。height はけたの深さの目安
@@ -166,6 +166,7 @@ components:
         landmark: 名所・ランドマーク（塔・寺社・城など）。箱形を基本にしてよい
         mountain: 山・丘
         water: 川・海・湖（平らな板）
+        vehicle: 車両（RTM の車両など）。length は車体の長さ。窓とドアを印刷した箱形と丸い屋根
         other: その他（箱形でよい）
     SimObject:
       type: object
@@ -279,6 +280,13 @@ components:
           items:
             type: string
             maxLength: 300
+        steps:
+          type: array
+          description: 組み立ての手順（日本語、部品の番号つき）。最後の用紙の「つくりかた」と同じ
+          items: { type: string }
+        parts:
+          type: integer
+          description: 部品の数（分けた部品は1つと数える）。むずかしさの目安に使う
     Error:
       type: object
       required: [error]
