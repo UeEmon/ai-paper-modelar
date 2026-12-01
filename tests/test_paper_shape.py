@@ -173,3 +173,16 @@ def test_pattern_is_printed_as_an_image():
     res = prism_nets("家", "building", obj_of([(body, "wall"), (window, "glass")]), mtl, "A4", "", "kids")
     svg = "".join(res["pages"])
     assert svg.count("data:image/png;base64,") >= 3 and "clip-path" in svg
+
+
+def test_real_rtm_mansion():
+    """RTM の本物のマンション（.ngto を SenroLab で OBJ にしたもの。三角形18,146・27×41×39cm）"""
+    import gzip
+    from pathlib import Path
+    from app.prism_nets import prism_nets
+    fx = Path(__file__).parent / "fixtures"
+    obj = gzip.decompress((fx / "rtm_mansion.obj.gz").read_bytes()).decode()
+    mtl = (fx / "rtm_mansion.mtl").read_text()
+    res = prism_nets("マンション", "other", obj, mtl, "A3", "", "kids")
+    assert len(res["pages"]) <= 12 and not any("収まりません" in w for w in res["warnings"])
+    assert "data:image/png" in "".join(res["pages"])

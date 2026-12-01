@@ -641,8 +641,12 @@ def faithful_shell(obj_text: str, max_faces: int = 2400) -> str:
         sv, sf = small
         centers = sv[sf].mean(axis=1)
         picked: list[str] = []
-        for s0 in range(0, len(centers), 2000):
-            d = ((centers[s0:s0 + 2000, None, :] - surf_points[None, :, :]) ** 2).sum(axis=2)
+        # いちばん近い表面の升目（距離の表が大きくなりすぎないように、少しずつ。サーバーのメモリは 512MB）
+        sq = (surf_points ** 2).sum(axis=1)
+        chunk = max(1, 4_000_000 // max(1, len(surf_points)))
+        for s0 in range(0, len(centers), chunk):
+            c = centers[s0:s0 + chunk]
+            d = sq[None, :] - 2.0 * (c @ surf_points.T)
             picked += [names[i] if i >= 0 else "" for i in surf_labels[d.argmin(axis=1)]]
         lines = ["# SenroLab faithful shell: 1 = 1mm, Y up"]
         lines += [f"v {x:.3f} {y:.3f} {z:.3f}" for x, y, z in sv]
