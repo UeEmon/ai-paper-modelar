@@ -143,3 +143,33 @@ def test_faithful_too_big_says_what_to_do(monkeypatch):
                                           "height": 300, "note": ""}, "obj": big_l_building()})
     nets = client.get(res.json()["path"] + "/nets?level=faithful")
     assert nets.status_code == 422 and "大人向け" in nets.text
+
+
+def test_pattern_shows_what_is_seen_from_outside():
+    """横から見た窓（前の面だけに貼った青い板）が、帯のその面にだけ印刷される"""
+    body = trimesh.creation.box((100, 60, 40))
+    body.apply_translation((0, 30, 0))
+    window = trimesh.creation.box((1, 20, 20))
+    window.apply_translation((50.5, 30, 0))
+    prism = build_prism(obj_of([(body, "wall"), (window, "glass")]), pattern=True)
+    pat = prism.pattern
+    assert pat is not None and pat.band.min() >= 0
+    glass = pat.names.index("glass")
+    seen = pat.band == glass
+    assert prism.axis == 2 and 0.02 < seen.mean() < 0.3
+    # 窓は1つの面（はばの 20mm）の中だけにあり、ふたには ほとんど出ない
+    cols = np.nonzero(seen.sum(axis=0) > seen.shape[0] * 0.2)[0]
+    assert (cols.max() - cols.min() + 1) * pat.pixel < 25
+    assert all((cap == glass).mean() < 0.05 for cap in pat.caps)
+
+
+def test_pattern_is_printed_as_an_image():
+    from app.prism_nets import prism_nets
+    body = trimesh.creation.box((100, 60, 40))
+    body.apply_translation((0, 30, 0))
+    window = trimesh.creation.box((30, 20, 1))
+    window.apply_translation((0, 30, 20.5))
+    mtl = "newmtl wall\nKd 0.8 0.8 0.8\nnewmtl glass\nKd 0.6 0.8 0.95\n"
+    res = prism_nets("家", "building", obj_of([(body, "wall"), (window, "glass")]), mtl, "A4", "", "kids")
+    svg = "".join(res["pages"])
+    assert svg.count("data:image/png;base64,") >= 3 and "clip-path" in svg

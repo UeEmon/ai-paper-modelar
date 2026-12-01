@@ -4,7 +4,13 @@
 """
 from __future__ import annotations
 
+import base64
+import io
+import itertools
 import math
+
+import numpy as np
+from PIL import Image
 
 from fastapi import HTTPException
 
@@ -113,7 +119,7 @@ def band_parts(label: str, cols: list[float], length: float, max_w: float, max_h
             def deco(ox, oy, w, h, off=off, j=j):
                 return (f'<svg x="{f(ox)}" y="{f(oy)}" width="{f(w)}" height="{f(h)}" '
                         f'viewBox="{f(off)} {f(j * height)} {f(w)} {f(h)}" overflow="hidden">'
-                        f'{paint(0, 0, perimeter, length)}</svg>')
+                        f'{paint(off, j * height, w, h)}</svg>')
             name = label
             if rows > 1 and n > 1:
                 name += f"（{j + 1}段目・{i + 1}/{n}）"
@@ -126,12 +132,16 @@ def band_parts(label: str, cols: list[float], length: float, max_w: float, max_h
     return out
 
 
-def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float) -> list[Part]:
+def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float, picture=None) -> list[Part]:
     """ふた。用紙に入らないときは升目に切って、右と下の切り口に のりしろを付ける（となりの部品の うらに貼る）"""
     xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    def part(name, piece, tabs=()):
+        deco = (lambda dx, dy: picture(dx, dy, piece)) if picture else None
+        return poly_part(name, [piece], fill, tab_edges=tabs, decorate=deco)
+
     if x1 - x0 <= max_w - 2 and y1 - y0 <= max_h - 2:
-        return [poly_part(label, [poly], fill)]
+        return [part(label, poly)]
     nx = max(1, math.ceil((x1 - x0) / (max_w - TAB - 2)))
     ny = max(1, math.ceil((y1 - y0) / (max_h - TAB - 2)))
     cw, ch = (x1 - x0) / nx, (y1 - y0) / ny
@@ -151,14 +161,37 @@ def cap_parts(label: str, poly, fill: str, max_w: float, max_h: float) -> list[P
                         tabs.append((a, b))
             pieces.append((piece, tabs))
     if len(pieces) == 1:
-        return [poly_part(label, [pieces[0][0]], fill)]
-    return [poly_part(f"{label}（{k + 1}/{len(pieces)}）", [piece], fill, tab_edges=tabs)
-            for k, (piece, tabs) in enumerate(pieces)]
+        return [part(label, pieces[0][0])]
+    return [part(f"{label}（{k + 1}/{len(pieces)}）", piece, tabs) for k, (piece, tabs) in enumerate(pieces)]
+
+
+_clip_ids = itertools.count(1)
+
+
+def _png(img: np.ndarray, palette: list[tuple[int, int, int]]) -> str:
+    """番号の絵を、色の表を付けた PNG（data URL）にする"""
+    pic = Image.fromarray(img.astype(np.uint8), "P")
+    pic.putpalette([c for rgb in palette for c in rgb])
+    buf = io.BytesIO()
+    pic.save(buf, "PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _image(img: np.ndarray, palette, x: float, y: float, pixel: float) -> str:
+    h, w = img.shape
+    if not h or not w:
+        return ""
+    return (f'<image x="{f(x)}" y="{f(y)}" width="{f(w * pixel)}" height="{f(h * pixel)}" preserveAspectRatio="none" '
+            f'image-rendering="pixelated" style="image-rendering:pixelated" href="{_png(img, palette)}"/>')
+
+
+def _rgb(hex_color: str) -> tuple[int, int, int]:
+    return int(hex_color[1:3], 16), int(hex_color[3:5], 16), int(hex_color[5:7], 16)
 
 
 def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str, detail: str = "kids") -> dict:
     try:
-        prism = paper_shape.build_prism(obj, along_length=kind == "vehicle", detail=detail)
+        prism = paper_shape.build_prism(obj, along_length=kind == "vehicle", detail=detail, pattern=True)
         colors = parse_mtl(mtl.encode("utf-8")) if mtl else {}
     except MeshError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -174,12 +207,43 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
     fills = [color(m) for m in prism.side_materials]
     length = prism.length
 
-    def paint(ox, oy, W, H):
-        out, x = [], ox
-        for c, fill in zip(cols, fills):
-            out.append(f'<rect x="{f(x)}" y="{f(oy)}" width="{f(c)}" height="{f(H)}" fill="{fill}"/>')
-            x += c
-        return "".join(out)
+    pattern = prism.pattern
+    if pattern is not None and len(pattern.names) < 255:
+        palette = [_rgb(color(m)) for m in pattern.names] + [_rgb(DEFAULT_FILL)]
+        none = len(pattern.names)
+        px = pattern.pixel
+
+        def indexed(img):
+            return np.where(img < 0, none, img)
+
+        def paint(x0, y0, w, h):
+            """帯の (x0, y0) から幅 w・高さ h の所の模様（帯の座標）"""
+            c0, r0 = max(0, int(x0 / px)), max(0, int(y0 / px))
+            c1, r1 = int(math.ceil((x0 + w) / px)), int(math.ceil((y0 + h) / px))
+            return _image(indexed(pattern.band[r0:r1, c0:c1]), palette, c0 * px, r0 * px, px)
+
+        def cap_picture(img, flip):
+            u0, v1 = pattern.cap_origin
+            h = img.shape[0] * px
+            pic = indexed(img[::-1] if flip else img)
+            y = (v1 - h) if flip else -v1
+
+            def draw(dx, dy, piece):
+                cid = f"cap{next(_clip_ids)}"
+                pts = " ".join(f"{f(x + dx)},{f(y_ + dy)}" for x, y_ in piece)
+                return (f'<clipPath id="{cid}"><polygon points="{pts}"/></clipPath>'
+                        f'<g clip-path="url(#{cid})">{_image(pic, palette, u0 + dx, y + dy, px)}</g>')
+            return draw
+    else:
+        pattern = None
+
+        def paint(x0, y0, w, h):
+            out, x = [], 0.0
+            for c, fill in zip(cols, fills):
+                if x + c > x0 and x < x0 + w:
+                    out.append(f'<rect x="{f(x)}" y="{f(y0)}" width="{f(c)}" height="{f(h)}" fill="{fill}"/>')
+                x += c
+            return "".join(out)
 
     band, cap_a, cap_b = circled(1), circled(2), circled(3)
     parts: list[Part] = []
@@ -188,8 +252,10 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
     top_end = 1 if prism.axis == 2 else 0
     top_poly = [(u, -v) for u, v in poly]
     bottom_poly = [(u, v) for u, v in poly]
-    parts += cap_parts(f"{cap_a} ふたA", top_poly, color(prism.cap_materials[top_end]), max_w, max_h)
-    parts += cap_parts(f"{cap_b} ふたB", bottom_poly, color(prism.cap_materials[1 - top_end]), max_w, max_h)
+    parts += cap_parts(f"{cap_a} ふたA", top_poly, color(prism.cap_materials[top_end]), max_w, max_h,
+                       cap_picture(pattern.caps[top_end], False) if pattern else None)
+    parts += cap_parts(f"{cap_b} ふたB", bottom_poly, color(prism.cap_materials[1 - top_end]), max_w, max_h,
+                       cap_picture(pattern.caps[1 - top_end], True) if pattern else None)
 
     split = [n for n in (band, cap_a, cap_b) if any(p.label.startswith(n) and "（" in p.label for p in parts)]
     steps = list(COMMON_STEPS)

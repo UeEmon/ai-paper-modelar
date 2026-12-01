@@ -374,9 +374,120 @@ class Prism:
     side_materials: list[str]      # 帯の面ごとのマテリアル名
     cap_materials: tuple[str, str]
     fill_ratio: float              # 元の形の体積 ÷ つつの体積（形の近さの目安）
+    pattern: "Pattern | None" = None  # 面に印刷する模様（外から見た元のモデルの色）
 
 
-def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult") -> Prism:
+@dataclass
+class Pattern:
+    """外から見た元のモデルの色を、升目（1つ pixel mm）の絵にしたもの。値は names の番号"""
+    names: list[str]
+    pixel: float
+    band: np.ndarray               # 帯（行 = 上のはしから、列 = 帯の左はしから）
+    caps: tuple[np.ndarray, np.ndarray]  # はし (lo, hi) から見たふた（行 = v の大きい方から、列 = u の小さい方から）
+    cap_origin: tuple[float, float]      # ふたの絵の左上の (u, v の最大)
+
+
+#: 模様のために表面に打つ点の数の上限（メモリを抑える）
+PATTERN_POINTS = 600_000
+#: 模様の升目の数の上限（帯）
+PATTERN_PIXELS = 300_000
+
+
+def _surface_points(tri: np.ndarray, labels: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """三角形の上に、面積に合わせて count 個の点を打つ（毎回同じ点になるように、乱数の種は決めておく）"""
+    areas = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1) / 2
+    rng = np.random.default_rng(0)
+    pick = rng.choice(len(tri), size=count, p=areas / areas.sum())
+    a, b = rng.random(count), rng.random(count)
+    flip = a + b > 1
+    a[flip], b[flip] = 1 - a[flip], 1 - b[flip]
+    t = tri[pick]
+    pts = t[:, 0] + a[:, None] * (t[:, 1] - t[:, 0]) + b[:, None] * (t[:, 2] - t[:, 0])
+    return pts, labels[pick]
+
+
+def _zbuffer(col: np.ndarray, row: np.ndarray, depth: np.ndarray, lab: np.ndarray, w: int, h: int) -> np.ndarray:
+    """升目ごとに、いちばん手前（depth が大きい）の点の番号。点がない升目は -1"""
+    img = np.full(h * w, -1, dtype=np.int64)
+    ok = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+    pix = row[ok] * w + col[ok]
+    order = np.lexsort((depth[ok], pix))
+    pix, labs = pix[order], lab[ok][order]
+    last = np.r_[pix[1:] != pix[:-1], True]
+    img[pix[last]] = labs[last]
+    img = img.reshape(h, w)
+    # 1升だけ違う色の点（重なった面のちらつき）は、まわりに合わせる
+    if h > 2 and w > 2:
+        mid = img[1:-1, 1:-1]
+        lr, ud = img[1:-1, :-2], img[:-2, 1:-1]
+        lone_x = (lr == img[1:-1, 2:]) & (lr != mid) & (lr >= 0)
+        lone_y = (ud == img[2:, 1:-1]) & (ud != mid) & (ud >= 0)
+        mid[lone_x] = lr[lone_x]
+        mid[lone_y & ~lone_x] = ud[lone_y & ~lone_x]
+    # 点のすき間（1〜2升）は、となりの色で埋める
+    for _ in range(2):
+        empty = img < 0
+        if not empty.any():
+            break
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            src = np.roll(np.roll(img, dy, axis=0), dx, axis=1)
+            fill = empty & (src >= 0)
+            img[fill] = src[fill]
+            empty &= ~fill
+    return img
+
+
+def _pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, top_hi, side, caps) -> Pattern:
+    tri = verts[faces]
+    area = float(np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1).sum() / 2)
+    perimeter = sum(float(np.hypot(b[0] - a[0], b[1] - a[1])) for a, b in zip(poly, poly[1:] + poly[:1]))
+    length = hi - lo
+    us, vs = [p[0] for p in poly], [p[1] for p in poly]
+    u0, u1, v0, v1 = min(us), max(us), min(vs), max(vs)
+    pixel = max(0.5, (perimeter * length / PATTERN_PIXELS) ** 0.5, ((u1 - u0) * (v1 - v0) / PATTERN_PIXELS) ** 0.5)
+    # 見える升目に2〜3個は点が当たるくらい（点の数には上限がある）
+    pixel = max(pixel, (area / PATTERN_POINTS * 2.5) ** 0.5)
+    count = int(min(PATTERN_POINTS, max(20_000, area / pixel ** 2 * 3)))
+    pts, labs = _surface_points(tri, face_label, count)
+    u, v, w = pts[:, u_ax], pts[:, v_ax], pts[:, axis]
+    t = (hi - w) if top_hi else (w - lo)
+    bw, bh = max(1, int(np.ceil(perimeter / pixel))), max(1, int(np.ceil(length / pixel)))
+    cols, rows, depths, picked = [], [], [], []
+    off = 0.0
+    for a, b in zip(poly, poly[1:] + poly[:1]):
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        L = float(np.hypot(ex, ey))
+        if L <= 0:
+            continue
+        s = ((u - a[0]) * ex + (v - a[1]) * ey) / L
+        d = ((u - a[0]) * ey - (v - a[1]) * ex) / L  # 外向き（反時計回りの多角形の右手）
+        m = (s >= 0) & (s < L)
+        cols.append(np.floor((off + s[m]) / pixel).astype(np.int64))
+        rows.append(np.floor(t[m] / pixel).astype(np.int64))
+        depths.append(d[m])
+        picked.append(labs[m])
+        off += L
+    band = _zbuffer(np.concatenate(cols), np.concatenate(rows), np.concatenate(depths), np.concatenate(picked), bw, bh)
+    # 点が当たらなかった所は、その面の色
+    off = 0.0
+    for (a, b), mat in zip(zip(poly, poly[1:] + poly[:1]), side):
+        L = float(np.hypot(b[0] - a[0], b[1] - a[1]))
+        c0, c1 = int(off / pixel), int(np.ceil((off + L) / pixel))
+        block = band[:, c0:c1]
+        block[block < 0] = names.index(mat) if mat in names else -1
+        off += L
+    cw, ch = max(1, int(np.ceil((u1 - u0) / pixel))), max(1, int(np.ceil((v1 - v0) / pixel)))
+    cc = np.floor((u - u0) / pixel).astype(np.int64)
+    cr = np.floor((v1 - v) / pixel).astype(np.int64)
+    ends = []
+    for depth, mat in ((-w, caps[0]), (w, caps[1])):
+        img = _zbuffer(cc, cr, depth, labs, cw, ch)
+        img[img < 0] = names.index(mat) if mat in names else -1
+        ends.append(img)
+    return Pattern(names, pixel, band, (ends[0], ends[1]), (u0, v1))
+
+
+def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult", pattern: bool = False) -> Prism:
     """along_length: 車両のように、いちばん長い横の向きに押し出す（断面＝前から見た形）"""
     verts, faces, mats = parse_obj_text(obj_text)
     names = sorted(set(mats))
@@ -421,7 +532,10 @@ def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult"
                  for w in (lo, hi))
     present = solid.any(axis=tuple(a for a in range(3) if a != axis)).sum()
     ratio = float(solid.sum()) / float(max(1, solid.any(axis=axis).sum() * present))
-    return Prism(axis, poly, length, side, caps, ratio)
+    # 帯の上のはし: x・y 軸では小さい方、z 軸では大きい方（そこから見て断面が反時計回り）
+    pat = (_pattern(verts, faces, face_label, names, axis, u_ax, v_ax, poly, lo, hi, axis == 2, side, caps)
+           if pattern else None)
+    return Prism(axis, poly, length, side, caps, ratio, pat)
 
 
 # ---- 忠実再現: 閉じていないモデルでも、升目で外側の殻を作り、平らな所をまとめて展開できる形にする ----
