@@ -30,8 +30,8 @@ if which == "shell":
 (work / "m.obj").write_text("mtllib m.mtl\n" + obj)
 shutil.copy(fx / "rtm_mansion.mtl", work / "m.mtl")
 
+import bpy  # noqa: E402  （addon_utils は bpy を読んでからでないと読めない）
 import addon_utils  # noqa: E402
-import bpy  # noqa: E402
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sd = bpy.context.preferences.filepaths.script_directories.new()
@@ -57,6 +57,7 @@ try:
 except Exception as exc:  # noqa: BLE001
     row |= {"ok": False, "error": str(exc).splitlines()[-1][:300]}
 row["sec"] = round(time.time() - t, 1)
+shutil.rmtree(work, ignore_errors=True)
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 row["peak_mb"] = peak // (1024 * 1024) if sys.platform == "darwin" else peak // 1024
 print(json.dumps(row, ensure_ascii=False))
