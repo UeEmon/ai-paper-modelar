@@ -15,6 +15,7 @@ from .ai import ProposalRequest, proposals, credentials_from_headers, check_conn
 from .generator import ModelSpec, render_pdf, render_svg, summary
 from .research import research
 from .senrolab import router as senrolab_router
+from .handoff import router as handoff_router
 from .mesh_routes import router as mesh_router
 from .project_routes import router as project_router
 from .image_models import router as image_model_router
@@ -28,6 +29,7 @@ app = FastAPI(title="AI Paper Modelar", version="0.1.0", lifespan=lifespan)
 app.add_middleware(MemoryBodyLimit)
 app.include_router(output_router)
 app.include_router(senrolab_router)
+app.include_router(handoff_router)
 app.include_router(mesh_router)
 app.include_router(project_router)
 app.include_router(image_model_router)

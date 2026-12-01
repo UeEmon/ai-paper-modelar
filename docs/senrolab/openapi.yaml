@@ -69,6 +69,72 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/mesh-nets:
+    post:
+      operationId: createMeshNets
+      summary: 3Dモデルの形のまま展開図を作る
+      description: |
+        SenroLab で仮オブジェクトに付けた3Dモデル（STL・glb・OBJ）を、SenroLab が置いた大きさ
+        （模型の mm、Y が高さ）に合わせて OBJ にして送る。ジェネレーターはその形のまま展開し、
+        1枚目に組み立て説明、2枚目から部品の A4 実寸 SVG を返す。三角形は 3,000 まで。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MeshNetsRequest" }
+      responses:
+        "200":
+          description: 展開図（1枚目が組み立て説明）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetsResponse" }
+        "400":
+          description: 入力が正しくない
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: トークンが違う
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: 形が複雑すぎる・閉じていないなど、展開できない
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v1/handoffs:
+    post:
+      operationId: createHandoff
+      summary: 仮オブジェクトを預かり、公開の印刷ページ /s/<id> を用意する
+      description: SenroLab のサーバーだけが呼ぶ（トークン必須）。預かった物は24時間で消える。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HandoffRequest" }
+      responses:
+        "201":
+          description: 預かった
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, path, expires_at]
+                properties:
+                  id: { type: string }
+                  path: { type: string, description: "/s/<id>" }
+                  expires_at: { type: integer, description: UNIX 秒 }
+        "400":
+          description: 入力が正しくない
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: トークンが違う
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /health:
     get:
       operationId: health
@@ -152,6 +218,48 @@ components:
           type: string
           maxLength: 300
           description: 展開図に印刷する注意書き（実在の製品・公式なものではない旨）
+    MeshNetsRequest:
+      type: object
+      required: [source, scale, object, obj]
+      additionalProperties: false
+      properties:
+        source: { type: string, const: senrolab }
+        scale: { type: string, const: "1/150" }
+        paper: { type: string, enum: [A4], description: いまは A4 だけ }
+        object:
+          type: object
+          required: [name, kind]
+          additionalProperties: false
+          properties:
+            name: { type: string, minLength: 1, maxLength: 60 }
+            kind: { $ref: "#/components/schemas/Kind" }
+            note: { type: string, maxLength: 200 }
+        obj:
+          type: string
+          maxLength: 5242880
+          description: Wavefront OBJ のテキスト。1 = 模型の 1mm、Y が高さ。三角形 3,000 まで
+        mtl:
+          type: string
+          maxLength: 262144
+          description: 任意。OBJ の色（Kd）だけ使う
+        notice:
+          type: string
+          maxLength: 300
+          description: 組み立て説明のページの下に印刷する注意書き
+    HandoffRequest:
+      type: object
+      required: [source, object]
+      additionalProperties: false
+      properties:
+        source: { type: string, const: senrolab }
+        scale: { type: string, const: "1/150" }
+        object: { $ref: "#/components/schemas/SimObject" }
+        obj:
+          type: string
+          maxLength: 1048576
+          description: 任意。置いた大きさに合わせた OBJ（1 = 模型の 1mm、Y が高さ）
+        mtl: { type: string, maxLength: 262144 }
+        notice: { type: string, maxLength: 300 }
     NetsResponse:
       type: object
       required: [pages]

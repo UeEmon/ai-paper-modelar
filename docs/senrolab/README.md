@@ -8,7 +8,24 @@ ai-paper-modelar は、この仕様のAPIを持つコンテナとして作れば
 機械が読める仕様は [openapi.yaml](openapi.yaml)。SenroLab 側の実装は
 `src/lib/server/papercraft.ts`（UeEmon/Nine-Gage-Systems）。
 
-## 全体の流れ
+## 手渡し（2026-12-01から。いまの SenroLab はこちらを使う）
+
+ジェネレーターは SenroLab とは別のシステムとして `https://papercraft.<ドメイン>` で公開し、
+SenroLab は「紙で作る」で利用者をこちらのページに渡す。SenroLab 自身は展開図を作らない。
+
+1. 利用者が SenroLab の仮オブジェクトの「紙で作る」を押す（ログインが必要）
+2. SenroLab のブラウザが、3Dモデルがあれば置いた大きさ（mm、Y が高さ）の OBJ を作る
+3. SenroLab のサーバーが内部ネットワークで `POST {PAPERCRAFT_URL}/v1/handoffs` を呼ぶ（トークン必須）。
+   本文は `/v1/nets` の `source`・`scale`・`object`・`notice` に、任意の `obj`（1MBまで）・`mtl` を足したもの。
+   応答 `201 { "id", "path": "/s/<id>", "expires_at" }`
+4. SenroLab が `{PAPERCRAFT_PUBLIC_URL}/s/<id>` を新しいタブで開く
+5. ページ（`app/static/senrolab.html`）が `GET /s/<id>/data` と `GET /s/<id>/nets?shape=model|simple&paper=A4|A3` を呼び、
+   展開図を並べて印刷する。展開図は id・形・用紙ごとに1回だけ作って覚える
+
+- id は推測できない乱数（`secrets.token_urlsafe(18)`）。預かった物はメモリだけに置き、24時間か、200件を超えたら古い順に消える。
+- 公開するのは `/s/` と `/health` だけ。`/v1/` とジェネレーター本体の画面は内部ネットワークだけ。
+
+## 全体の流れ（内部API。`/v1/nets` を直接呼ぶ場合）
 
 1. 利用者が SenroLab の画面で、仮オブジェクトの「展開図」を押す
 2. SenroLab のサーバーが `POST {PAPERCRAFT_URL}/v1/nets` を呼ぶ（ブラウザからは呼ばない）
@@ -63,6 +80,25 @@ ai-paper-modelar は、この仕様のAPIを持つコンテナとして作れば
 
 エラー: 4xx/5xx と `{ "error": "利用者に見せるメッセージ（日本語）" }`。
 4xx は SenroLab の画面にそのまま出す。5xx・タイムアウト（既定30秒）・形の違う応答は「作れませんでした」になる。
+
+### `POST /v1/mesh-nets`
+
+仮オブジェクトに3Dモデル（STL・glb・OBJ）が付いているときは、箱形で近似せず**その形のまま**展開する。
+SenroLab がブラウザで、画面に置いた大きさ（`length`×`height`×`width` mm）に合わせた OBJ
+（1 = 模型の 1mm、Y が高さ）を作って送るので、ジェネレーターは単位や縮尺を変えない。
+
+| 項目 | 型 | 内容 |
+| --- | --- | --- |
+| `source` | `"senrolab"` | 呼び出し元 |
+| `scale` | `"1/150"` | 縮尺（OBJ はすでにこの縮尺の mm） |
+| `paper` | `"A4"` | いまは A4 だけ |
+| `object.name` / `kind` / `note` | | `/v1/nets` と同じ |
+| `obj` | 文字列（5MB まで） | OBJ のテキスト。三角形 3,000 まで |
+| `mtl` | 文字列（任意） | 色（Kd）だけ使う |
+| `notice` | 文字列 | 1枚目の下に印刷する注意書き |
+
+応答は `/v1/nets` と同じ形。1枚目が組み立て説明（完成図・部品番号・順番）、2枚目からが部品。
+形が複雑すぎる・閉じていないなどで作れないときは 422 と `{ "error": "…" }`。
 
 ### `GET /health`
 

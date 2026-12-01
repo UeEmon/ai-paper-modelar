@@ -2,6 +2,7 @@
 
 仕様は docs/senrolab/openapi.yaml。
 - POST /v1/nets: 種類と寸法（1/150 に縮めた後の mm）から、用紙ごとの SVG を返す
+- POST /v1/mesh-nets: SenroLab で形を付けた3Dモデル（OBJ、模型の mm）を、その形のまま展開して返す
 - GET  /health : 死活確認
 
 駅舎・建物（station, building）は、この Web アプリの切妻屋根の建物の部品（generator.py）を、用紙に詰めて並べる。
@@ -19,8 +20,9 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import generator
+from . import generator, mesh_guide
 from .generator import ModelSpec
+from .mesh_unfolder import MAX_MESH_BYTES, MeshError, load_mesh, parse_mtl, unfold
 
 router = APIRouter()
 
@@ -476,6 +478,75 @@ def check_token(authorization: str | None) -> None:
 def nets(req: NetsRequest, authorization: str | None = Header(default=None)):
     check_token(authorization)
     return generate(req)
+
+
+class MeshObject(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=60)
+    kind: Kind
+    note: str = Field(default="", max_length=200)
+
+
+class MeshNetsRequest(BaseModel):
+    """SenroLab で置いた大きさに合わせた3Dモデル。OBJ の 1 = 模型の 1mm、Y が高さ"""
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["senrolab"]
+    scale: Literal["1/150"] = "1/150"
+    paper: Literal["A4"] = "A4"
+    object: MeshObject
+    obj: str = Field(min_length=1, max_length=MAX_MESH_BYTES)
+    mtl: str = Field(default="", max_length=256 * 1024)
+    notice: str = Field(default="", max_length=300)
+
+
+def _notice_items(text: str, y: float) -> list[dict]:
+    """組み立て説明のページの下に、注意書きを小さく足す"""
+    if not text:
+        return []
+    return [{"t": "text", "x": 12, "y": y + i * 4, "s": line, "size": 2.8,
+             "fill": "#555555", "anchor": "start", "bold": False}
+            for i, line in enumerate(mesh_guide._wrap(text, 95, 1)) if line]
+
+
+def generate_mesh(req: MeshNetsRequest) -> dict:
+    o = req.object
+    try:
+        mesh = load_mesh(req.obj.encode("utf-8"), "model.obj")
+        colors = parse_mtl(req.mtl.encode("utf-8")) if req.mtl else {}
+        net = unfold(mesh, unit="mm", scale=1, glue_tabs=True, materials=colors, use_colors=True)
+    except MeshError as exc:
+        status = 422 if exc.code in (400, 413, 415) else exc.code
+        raise HTTPException(status, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    spec = ModelSpec(name=o.name, scale=SCALE, template="box",
+                     width_m=0.05, depth_m=0.05, height_m=0.05, roof="flat", pitch_deg=0)
+    sheets = generator.page_jobs(spec, net.parts)
+    total = len(sheets) + 1
+    if total > MAX_PAGES:
+        raise HTTPException(422, "展開図が20枚を超えます。3Dモデルを小さくするか、形を簡単にしてください")
+    part_pages: dict[int, list[int]] = {}
+    for index, sheet in enumerate(sheets, 2):
+        for place in sheet["placements"]:
+            number = int(place["part"]["name"].split()[-1])
+            if index not in part_pages.setdefault(number, []):
+                part_pages[number].append(index)
+    guide = mesh_guide.build_page(net.guide, name=o.name, scale=SCALE, size_mm=net.stats["size_mm"],
+                                  z_up=False, part_pages=part_pages, total_pages=total)
+    guide += _notice_items(req.notice, 294)
+    pages = [mesh_guide.to_svg(guide)]
+    pages += [generator.render_svg(spec, i, parts=net.parts, page_offset=1) for i in range(len(sheets))]
+    # 単位は SenroLab が mm にそろえて送るので、単位の確認を促す注意は出さない
+    warnings = [w for w in net.warnings if isinstance(w, str) and not w.startswith("OBJ/STLの座標には単位")][:19]
+    warnings.insert(0, "1枚目は組み立て方の説明です。2枚目からの部品を番号どおりに貼り合わせます")
+    return {"pages": pages, "warnings": [w[:300] for w in warnings]}
+
+
+@router.post("/v1/mesh-nets")
+def mesh_nets(req: MeshNetsRequest, authorization: str | None = Header(default=None)):
+    check_token(authorization)
+    return generate_mesh(req)
 
 
 @router.get("/health")

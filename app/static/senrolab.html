@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>紙で作ろう | SenroLab ペーパークラフト</title>
+<style>
+:root{--ink:#1f2933;--sub:#52606d;--line:#d9e2ec;--bg:#f5f7fa;--card:#fff;--accent:#2f7d4f;--accent-ink:#fff;--warn:#9a3412}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",Meiryo,sans-serif;color:var(--ink);background:var(--bg);line-height:1.7}
+main{max-width:860px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:10px;margin:8px 0 16px}
+header .mark{font-size:28px}
+header h1{font-size:20px;margin:0}
+header p{margin:0;color:var(--sub);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+h2{font-size:18px;margin:0 0 8px}
+.size{font-size:15px;color:var(--sub)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0;padding:0;list-style:none}
+.steps li{background:var(--bg);border-radius:10px;padding:10px 12px;font-size:14px}
+.steps b{display:block;font-size:15px}
+fieldset{border:0;margin:0 0 12px;padding:0}
+legend{font-weight:bold;margin-bottom:6px}
+.choices{display:flex;flex-wrap:wrap;gap:8px}
+.choices label{display:flex;align-items:center;gap:6px;border:2px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer;background:#fff}
+.choices input{accent-color:var(--accent)}
+.choices label:has(input:checked){border-color:var(--accent)}
+.choices label:has(input:disabled){opacity:.5;cursor:not-allowed}
+.hint{color:var(--sub);font-size:13px;margin:4px 0 0}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:inherit;font-size:17px;font-weight:bold;border:0;border-radius:10px;padding:12px 22px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+.status{color:var(--sub)}
+.error{color:var(--warn);font-weight:bold}
+.warn{margin:8px 0 0;padding-left:20px;color:var(--sub);font-size:13px}
+.pages img{display:block;width:100%;max-width:210mm;margin:12px auto;background:#fff;border:1px solid var(--line);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.note{font-size:12px;color:var(--sub)}
+@page{size:A4;margin:0}
+@media print{
+  body{background:#fff}
+  main{max-width:none;padding:0}
+  .no-print{display:none!important}
+  .pages img{width:var(--paper-w,210mm);max-width:none;margin:0;border:0;box-shadow:none;page-break-after:always}
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="no-print">
+    <span class="mark" aria-hidden="true">✂️</span>
+    <div><h1>紙で作ろう</h1><p>SenroLab のレイアウトに置いた物を、紙で作れる「展開図」にします</p></div>
+  </header>
+
+  <section class="card no-print" id="info">
+    <p class="status" id="loading">読み込んでいます…</p>
+  </section>
+
+  <section class="card no-print" id="setup" hidden>
+    <h2>用意するもの</h2>
+    <ul class="steps">
+      <li><b>🖨️ プリンター</b>ふつうの紙（厚めの紙だとじょうぶ）</li>
+      <li><b>✂️ はさみ</b>小さい子はおうちの人といっしょに</li>
+      <li><b>🧴 のり</b>木工用ボンドやスティックのり</li>
+      <li><b>📏 定規</b>折り目をつけるとき</li>
+    </ul>
+  </section>
+
+  <section class="card no-print" id="options" hidden>
+    <fieldset id="shapeSet">
+      <legend>どんな形で作る？</legend>
+      <div class="choices">
+        <label><input type="radio" name="shape" value="model"> 3Dモデルの形のまま</label>
+        <label><input type="radio" name="shape" value="simple"> かんたんな形</label>
+      </div>
+      <p class="hint" id="shapeHint"></p>
+    </fieldset>
+    <fieldset id="paperSet">
+      <legend>紙の大きさ</legend>
+      <div class="choices">
+        <label><input type="radio" name="paper" value="A4" checked> A4（ふつうの紙）</label>
+        <label><input type="radio" name="paper" value="A3"> A3（大きい紙）</label>
+      </div>
+    </fieldset>
+    <div class="actions">
+      <button type="button" id="make">展開図を作る</button>
+      <span class="status" id="makeStatus" role="status"></span>
+    </div>
+  </section>
+
+  <section class="card no-print" id="ready" hidden>
+    <h2 id="readyTitle">できました</h2>
+    <p>印刷するときは、倍率を<strong>「実際のサイズ」または「100%」</strong>にしてください。50mm の目盛りが定規で 50mm なら、ちょうど Nゲージ（1/150）の大きさです。</p>
+    <p>実線で切って、点線で折って、のりしろ（色の付いた帯）に のりを付けて貼ります。</p>
+    <div class="actions">
+      <button type="button" id="print">印刷する</button>
+    </div>
+    <ul class="warn" id="warnings"></ul>
+  </section>
+
+  <section class="pages" id="pages"></section>
+
+  <p class="note no-print">これは SenroLab のシミュレーション上の物を紙で作るための展開図です。実在の製品・鉄道会社の公式なものではありません。</p>
+</main>
+<script>
+(() => {
+  const id = location.pathname.split("/").filter(Boolean)[1] || "";
+  const base = "/s/" + encodeURIComponent(id);
+  const $ = (sel) => document.querySelector(sel);
+  const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString("ja-JP");
+  const message = async (res) => {
+    try { const d = await res.json(); return d.error || d.detail || ""; } catch { return ""; }
+  };
+  let info = null;
+
+  const showError = (el, text) => {
+    el.textContent = "";
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = text;
+    el.appendChild(p);
+  };
+
+  async function load() {
+    const res = await fetch(base + "/data", { cache: "no-store" });
+    if (!res.ok) {
+      showError($("#info"), (await message(res)) || "読み込めませんでした。SenroLab でもう一度「紙で作る」を押してください。");
+      return;
+    }
+    info = await res.json();
+    const box = $("#info");
+    box.textContent = "";
+    const h = document.createElement("h2");
+    h.textContent = info.name;
+    const p = document.createElement("p");
+    p.className = "size";
+    p.textContent = `${info.kind_label}・Nゲージ（1/150）の大きさ：長さ ${fmt(info.length)}mm × 幅 ${fmt(info.width)}mm × 高さ ${fmt(info.height)}mm`;
+    box.append(h, p);
+
+    const model = document.querySelector('input[name="shape"][value="model"]');
+    const simple = document.querySelector('input[name="shape"][value="simple"]');
+    if (info.has_model) {
+      model.checked = true;
+      $("#shapeHint").textContent = "「3Dモデルの形のまま」は形がそっくりになりますが、部品が多くなることがあります。はじめてなら「かんたんな形」もおすすめです。";
+    } else {
+      $("#shapeSet").hidden = true;
+      simple.checked = true;
+    }
+    $("#setup").hidden = false;
+    $("#options").hidden = false;
+    syncPaper();
+    make();
+  }
+
+  function syncPaper() {
+    const shape = document.querySelector('input[name="shape"]:checked').value;
+    const a3 = document.querySelector('input[name="paper"][value="A3"]');
+    a3.disabled = shape === "model";
+    if (a3.disabled && a3.checked) document.querySelector('input[name="paper"][value="A4"]').checked = true;
+  }
+  document.querySelectorAll('input[name="shape"]').forEach((el) => el.addEventListener("change", syncPaper));
+
+  async function make() {
+    const shape = document.querySelector('input[name="shape"]:checked').value;
+    const paper = document.querySelector('input[name="paper"]:checked').value;
+    const btn = $("#make");
+    btn.disabled = true;
+    $("#makeStatus").textContent = "展開図を作っています…";
+    $("#makeStatus").className = "status";
+    $("#ready").hidden = true;
+    $("#pages").textContent = "";
+    try {
+      const res = await fetch(`${base}/nets?shape=${shape}&paper=${paper}`, { cache: "no-store" });
+      if (!res.ok) throw new Error((await message(res)) || "展開図を作れませんでした。");
+      const data = await res.json();
+      document.documentElement.style.setProperty("--paper-w", data.paper === "A3" ? "297mm" : "210mm");
+      const style = document.getElementById("page-size") || document.head.appendChild(Object.assign(document.createElement("style"), { id: "page-size" }));
+      style.textContent = `@page{size:${data.paper};margin:0}`;
+      data.pages.forEach((svg, i) => {
+        const img = new Image();
+        img.alt = `展開図 ${i + 1} / ${data.pages.length} 枚目`;
+        img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+        $("#pages").appendChild(img);
+      });
+      const list = $("#warnings");
+      list.textContent = "";
+      (data.warnings || []).forEach((w) => { const li = document.createElement("li"); li.textContent = w; list.appendChild(li); });
+      $("#readyTitle").textContent = `できました（${data.paper}・${data.pages.length}枚）`;
+      $("#ready").hidden = false;
+      $("#makeStatus").textContent = "";
+    } catch (err) {
+      $("#makeStatus").textContent = err.message;
+      $("#makeStatus").className = "error";
+      if (shape === "model") $("#makeStatus").textContent += "（「かんたんな形」なら作れることがあります）";
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  $("#make").addEventListener("click", make);
+  $("#print").addEventListener("click", () => window.print());
+  load().catch(() => showError($("#info"), "読み込めませんでした。時間をおいてもう一度開いてください。"));
+})();
+</script>
+</body>
+</html>
