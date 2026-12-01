@@ -88,3 +88,61 @@ def test_token(monkeypatch):
 def test_existing_api_errors_unchanged():
     res = client.post("/api/model", json={"scale": 1})
     assert res.status_code == 422 and "detail" in res.json()
+
+
+# --- /v1/mesh-nets: SenroLab で大きさを合わせた3Dモデル（OBJ・mm・Y が高さ）をそのまま展開する ---
+
+CUBE_OBJ = """v 0 0 0
+v 40 0 0
+v 40 0 30
+v 0 0 30
+v 0 25 0
+v 40 25 0
+v 40 25 30
+v 0 25 30
+f 1 2 3
+f 1 3 4
+f 5 8 7
+f 5 7 6
+f 1 5 6
+f 1 6 2
+f 2 6 7
+f 2 7 3
+f 3 7 8
+f 3 8 4
+f 4 8 5
+f 4 5 1
+"""
+
+
+def mesh_body(**extra):
+    b = {"source": "senrolab", "scale": "1/150", "paper": "A4",
+         "object": {"name": "給水塔", "kind": "landmark", "note": ""},
+         "obj": CUBE_OBJ, "notice": "SenroLab のシミュレーション上の仮オブジェクトです。"}
+    b.update(extra)
+    return b
+
+
+def test_mesh_nets_returns_guide_and_part_pages():
+    res = client.post("/v1/mesh-nets", json=mesh_body())
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert len(data["pages"]) >= 2
+    assert all(SVG.match(p) and 'width="210mm"' in p for p in data["pages"])
+    assert 'data-page="assembly-guide"' in data["pages"][0]
+    assert "シミュレーション上の仮オブジェクト" in data["pages"][0]
+    assert data["warnings"] and all(len(w) <= 300 for w in data["warnings"])
+
+
+def test_mesh_nets_bad_mesh_is_422_with_message():
+    res = client.post("/v1/mesh-nets", json=mesh_body(obj="v 0 0 0\n"))
+    assert res.status_code == 422
+    assert res.json()["error"]
+
+
+def test_mesh_nets_rejects_unknown_fields_and_checks_token(monkeypatch):
+    assert client.post("/v1/mesh-nets", json={**mesh_body(), "extra": 1}).status_code == 400
+    monkeypatch.setenv("PAPERCRAFT_API_TOKEN", "s" * 40)
+    assert client.post("/v1/mesh-nets", json=mesh_body()).status_code == 401
+    ok = client.post("/v1/mesh-nets", json=mesh_body(), headers={"Authorization": "Bearer " + "s" * 40})
+    assert ok.status_code == 200
