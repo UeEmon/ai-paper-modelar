@@ -156,18 +156,23 @@ def _outside(occupied: np.ndarray) -> np.ndarray:
 AXES = ("x", "y", "z")
 
 
+def cell_pitch(size: np.ndarray, resolution: int) -> float:
+    """升目の大きさ(mm)。薄い物でも2升以上の厚みにし、升目の数は抑える"""
+    longest = float(size.max())
+    if longest < 1:
+        raise MeshError("3Dモデルが小さすぎます。")
+    pitch = min(longest / resolution, max(float(size.min()), longest / 200) / 2)
+    while np.prod(np.ceil(size / pitch) + 4) > MAX_CELLS:
+        pitch *= 1.15
+    return pitch
+
+
 def solid_cells(verts: np.ndarray, faces: np.ndarray, resolution: int = DEFAULT_RESOLUTION,
                 labels: np.ndarray | None = None):
     """中身の詰まった升目。labels があれば (詰まった升目, 表面の升目の中心(mm), その番号) を返す"""
     lo, hi = verts.min(axis=0), verts.max(axis=0)
     size = hi - lo
-    longest = float(size.max())
-    if longest < 1:
-        raise MeshError("3Dモデルが小さすぎます。")
-    pitch = longest / resolution
-    pitch = min(pitch, max(float(size.min()), longest / 200) / 2)
-    while np.prod(np.ceil(size / pitch) + 4) > MAX_CELLS:
-        pitch *= 1.15
+    pitch = cell_pitch(size, resolution)
     origin = lo - 2 * pitch
     shape = tuple(int(n) for n in np.ceil(size / pitch) + 4)
     label_grid = np.full(shape, -1, dtype=np.int64)
@@ -326,11 +331,21 @@ def _drop_short_edges(poly: list[tuple[float, float]], min_len: float) -> list[t
     return poly
 
 
-def outline_polygon(points: np.ndarray, size: float, max_corners: int = 14) -> list[tuple[float, float]]:
+#: 難しさごとの外形の細かさ（角の数の上限・まとめる誤差・いちばん短い辺）
+DETAIL = {
+    "kids": {"max_corners": 8, "tol": 0.04, "min_edge": (5.0, 0.08)},
+    "adult": {"max_corners": 20, "tol": 0.012, "min_edge": (2.5, 0.03)},
+}
+
+
+def outline_polygon(points: np.ndarray, size: float, detail: str = "adult") -> list[tuple[float, float]]:
     """升目の階段の外形を、少ない角の多角形にする（反時計回り）"""
+    d = DETAIL[detail]
+    max_corners = d["max_corners"]
+    min_edge = max(d["min_edge"][0], size * d["min_edge"][1])
     far = int(np.argmax(np.hypot(*(points - points[0]).T)))
     ring = np.concatenate([points, points[:1]])
-    tol = max(size * 0.02, 0.5)
+    tol = max(size * d["tol"], 0.5)
     for _ in range(30):
         first = _dp(ring[:far + 1], tol)
         second = [far + k for k in _dp(ring[far:], tol)]
@@ -343,7 +358,7 @@ def outline_polygon(points: np.ndarray, size: float, max_corners: int = 14) -> l
             cross = (p[0] - a[0]) * (b[1] - p[1]) - (p[1] - a[1]) * (b[0] - p[0])
             if abs(cross) > 1e-6 * size * size:
                 clean.append(p)
-        clean = _drop_short_edges(clean, max(2.5, size * 0.04))
+        clean = _drop_short_edges(clean, min_edge)
         if 3 <= len(clean) <= max_corners and _simple(clean):
             return clean
         tol *= 1.3
@@ -361,7 +376,7 @@ class Prism:
     fill_ratio: float              # 元の形の体積 ÷ つつの体積（形の近さの目安）
 
 
-def build_prism(obj_text: str, along_length: bool = False) -> Prism:
+def build_prism(obj_text: str, along_length: bool = False, detail: str = "adult") -> Prism:
     """along_length: 車両のように、いちばん長い横の向きに押し出す（断面＝前から見た形）"""
     verts, faces, mats = parse_obj_text(obj_text)
     names = sorted(set(mats))
@@ -378,7 +393,7 @@ def build_prism(obj_text: str, along_length: bool = False) -> Prism:
     mask, origin, pitch = _shadow_mask(verts2, faces)
     loop = np.asarray(_largest_loop(mask), dtype=float) * pitch + origin
     size = float(np.ptp(verts2, axis=0).max())
-    poly = outline_polygon(loop, size)
+    poly = outline_polygon(loop, size, detail)
     lo, hi = float(verts[:, axis].min()), float(verts[:, axis].max())
     length = hi - lo
 
@@ -407,3 +422,121 @@ def build_prism(obj_text: str, along_length: bool = False) -> Prism:
     present = solid.any(axis=tuple(a for a in range(3) if a != axis)).sum()
     ratio = float(solid.sum()) / float(max(1, solid.any(axis=axis).sum() * present))
     return Prism(axis, poly, length, side, caps, ratio)
+
+
+# ---- 忠実再現: 閉じていないモデルでも、升目で外側の殻を作り、平らな所をまとめて展開できる形にする ----
+
+def _fix_edge_contacts(solid: np.ndarray) -> np.ndarray:
+    """辺だけで接する升目（紙では1本の辺に4枚の面が集まって作れない）を、間を埋めてつなぐ。
+    升目のふちは空けてあるので、roll で反対側から回り込んでも誤りにならない"""
+    solid = solid.copy()
+    for _ in range(20):
+        changed = False
+        for a, b in ((0, 1), (0, 2), (1, 2)):
+            for sb in (1, -1):
+                # p と、a 方向に1・b 方向に sb ずれた q が詰まっていて、間の2つが空いている
+                q = np.roll(np.roll(solid, -1, axis=a), -sb, axis=b)
+                bad = solid & q & ~np.roll(solid, -1, axis=a) & ~np.roll(solid, -sb, axis=b)
+                if bad.any():
+                    solid |= np.roll(bad, 1, axis=a)  # p の a 方向のとなりを埋める
+                    changed = True
+        if not changed:
+            break
+    return solid
+
+
+QUADS = {
+    (1, 0, 0): [(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)],
+    (-1, 0, 0): [(0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)],
+    (0, 1, 0): [(0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)],
+    (0, -1, 0): [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)],
+    (0, 0, 1): [(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)],
+    (0, 0, -1): [(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)],
+}
+
+
+def _voxel_surface(solid: np.ndarray, origin: np.ndarray, pitch: float) -> tuple[np.ndarray, np.ndarray]:
+    """詰まった升目の表面を、外向きの三角形にする（同じ角は同じ頂点）"""
+    corner: dict[tuple[int, int, int], int] = {}
+    verts: list[np.ndarray] = []
+    faces: list[tuple[int, int, int]] = []
+
+    def vid(key):
+        v = corner.get(key)
+        if v is None:
+            v = corner[key] = len(verts)
+            verts.append(origin + pitch * np.asarray(key, dtype=np.float64))
+        return v
+
+    padded = np.pad(solid, 1)
+    cells = np.argwhere(solid)
+    for d, corners in QUADS.items():
+        nb = padded[cells[:, 0] + 1 + d[0], cells[:, 1] + 1 + d[1], cells[:, 2] + 1 + d[2]]
+        for i, j, k in cells[~nb]:
+            ids = [vid((int(i) + c[0], int(j) + c[1], int(k) + c[2])) for c in corners]
+            faces += [(ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])]
+    return np.asarray(verts, dtype=np.float64), np.asarray(faces, dtype=np.int64)
+
+
+def is_closed_manifold(faces: np.ndarray) -> bool:
+    if len(faces) < 4:
+        return False
+    if np.any(faces[:, 0] == faces[:, 1]) or np.any(faces[:, 1] == faces[:, 2]) or np.any(faces[:, 0] == faces[:, 2]):
+        return False
+    e = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(e, axis=0, return_counts=True)
+    return bool(np.all(counts == 2))
+
+
+def _decimate(verts: np.ndarray, faces: np.ndarray, target: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """平らな所をまとめて三角形を減らす。閉じた形を保てなければ None"""
+    if len(faces) <= target:
+        return verts, faces
+    try:
+        import trimesh
+
+        mesh = trimesh.Trimesh(verts, faces, process=True)
+        for count in (target, int(target * 0.8), int(target * 0.6)):
+            small = mesh.simplify_quadric_decimation(face_count=count)
+            small.remove_unreferenced_vertices()
+            f = np.asarray(small.faces, dtype=np.int64)
+            if len(f) <= target and is_closed_manifold(f) and small.is_winding_consistent and small.volume > 0:
+                return np.asarray(small.vertices, dtype=np.float64), f
+    except Exception:  # noqa: BLE001 - 減らせなければ、升目を粗くしてやり直す
+        return None
+    return None
+
+
+def faithful_shell(obj_text: str, max_faces: int = 2400) -> str:
+    """細かい・閉じていないモデルを、外側の殻（閉じた三角形 max_faces 以下）の OBJ にする。色は元のマテリアル名"""
+    verts, faces, mats = parse_obj_text(obj_text)
+    names = sorted(set(mats))
+    face_label = np.asarray([names.index(m) for m in mats], dtype=np.int64)
+    lo = verts.min(axis=0)
+    size = verts.max(axis=0) - lo
+    for resolution in (56, 40, 28, 20):
+        solid, surf_points, surf_labels = solid_cells(verts, faces, resolution, labels=face_label)
+        pitch = cell_pitch(size, resolution)
+        solid = _fix_edge_contacts(solid)
+        if not solid.any():
+            break
+        sv, sf = _voxel_surface(solid, lo - 2 * pitch, pitch)
+        small = _decimate(sv, sf, max_faces)
+        if small is None:
+            continue
+        sv, sf = small
+        centers = sv[sf].mean(axis=1)
+        picked: list[str] = []
+        for s0 in range(0, len(centers), 2000):
+            d = ((centers[s0:s0 + 2000, None, :] - surf_points[None, :, :]) ** 2).sum(axis=2)
+            picked += [names[i] if i >= 0 else "" for i in surf_labels[d.argmin(axis=1)]]
+        lines = ["# SenroLab faithful shell: 1 = 1mm, Y up"]
+        lines += [f"v {x:.3f} {y:.3f} {z:.3f}" for x, y, z in sv]
+        current = None
+        for (a, b, c), name in zip(sf, picked):
+            if name != current:
+                lines.append(f"usemtl {name or 'default'}")
+                current = name
+            lines.append(f"f {a + 1} {b + 1} {c + 1}")
+        return "\n".join(lines) + "\n"
+    raise MeshError("形が細かすぎて、忠実再現の展開図を作れませんでした。「大人向け」を試してください。")

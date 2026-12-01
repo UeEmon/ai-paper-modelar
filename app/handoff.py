@@ -21,6 +21,8 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import paper_shape
+from .mesh_unfolder import MeshError
 from .prism_nets import prism_nets
 from .senrolab import (
     KIND_LABELS, MeshNetsRequest, MeshObject, NetsRequest, SimObject, check_token, generate, generate_mesh,
@@ -116,29 +118,65 @@ def data(handoff_id: str):
     }
 
 
+#: 難しさ。子供向け・大人向けは「つつ（角柱）」、忠実再現は3Dモデルの形のまま（作れなければ外側の殻）
+Level = Literal["kids", "adult", "faithful"]
+#: 前の版の shape（easy / model / simple）
+SHAPE_TO_LEVEL = {"easy": "adult", "model": "faithful"}
+
+
+def _faithful(r: HandoffRequest) -> dict:
+    o = r.object
+
+    def mesh(obj: str) -> dict:
+        return generate_mesh(MeshNetsRequest(
+            source="senrolab", object=MeshObject(name=o.name, kind=o.kind, note=o.note),
+            obj=obj, mtl=r.mtl, notice=r.notice))
+
+    # 閉じた形（三角形3,000以下）なら、そのまま展開する
+    try:
+        _, faces, _ = paper_shape.parse_obj_text(r.obj)
+        closed = len(faces) <= 3000 and paper_shape.is_closed_manifold(faces)
+    except MeshError:
+        closed = False
+    if closed:
+        try:
+            return mesh(r.obj)
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise
+    # 細かすぎる・閉じていないモデル（RTM など）は、升目で外側の殻を作ってから展開する
+    try:
+        shell = paper_shape.faithful_shell(r.obj)
+    except MeshError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    result = mesh(shell)
+    result["warnings"] = ["細かい所は 約1〜3mm の升目の大きさで まとめました（階段のような形になる所があります）"] + result["warnings"]
+    return result
+
+
 @router.get("/s/{handoff_id}/nets")
 def nets(handoff_id: str, paper: Literal["A4", "A3"] = Query("A4"),
-         shape: Literal["model", "easy", "simple"] = Query("easy")):
+         level: Level | None = Query(None),
+         shape: Literal["model", "easy", "simple"] | None = Query(None)):
     item = _get(handoff_id)
     r = item.req
-    if shape in ("model", "easy") and not r.obj:
-        shape = "simple"
-    if shape == "model":
+    if level is None:
+        level = SHAPE_TO_LEVEL.get(shape or "", "kids")
+    kind = "simple" if shape == "simple" or not r.obj else level
+    if kind == "faithful":
         paper = "A4"
-    key = (shape, paper)
+    key = (kind, paper)
     cached = item.nets.get(key)
     if cached is not None:
         return cached
-    if shape == "easy":
-        o = r.object
-        result = prism_nets(o.name, o.kind, r.obj, r.mtl, paper, r.notice)
-    elif shape == "model":
-        o = r.object
-        result = generate_mesh(MeshNetsRequest(
-            source="senrolab", object=MeshObject(name=o.name, kind=o.kind, note=o.note),
-            obj=r.obj, mtl=r.mtl, notice=r.notice))
+    o = r.object
+    if kind == "faithful":
+        result = _faithful(r)
+    elif kind in ("kids", "adult"):
+        result = prism_nets(o.name, o.kind, r.obj, r.mtl, paper, r.notice, kind)
     else:
         result = generate(NetsRequest(source="senrolab", paper=paper, object=r.object, notice=r.notice))
-    result = {**result, "shape": shape, "paper": paper}
+    shape_name = {"faithful": "model", "kids": "easy", "adult": "easy"}.get(kind, "simple")
+    result = {**result, "level": level if kind != "simple" else "simple", "shape": shape_name, "paper": paper}
     item.nets[key] = result
     return result

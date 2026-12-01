@@ -73,11 +73,11 @@ button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
 
   <section class="card no-print" id="options" hidden>
     <fieldset id="shapeSet">
-      <legend>どんな形で作る？</legend>
+      <legend>むずかしさを選ぶ</legend>
       <div class="choices">
-        <label><input type="radio" name="shape" value="easy"> 紙で作りやすい形（おすすめ）</label>
-        <label><input type="radio" name="shape" value="model"> 3Dモデルの形のまま</label>
-        <label><input type="radio" name="shape" value="simple"> かんたんな形</label>
+        <label><input type="radio" name="level" value="kids" checked> 子供向け</label>
+        <label><input type="radio" name="level" value="adult"> 大人向け</label>
+        <label><input type="radio" name="level" value="faithful"> 忠実再現</label>
       </div>
       <p class="hint" id="shapeHint"></p>
     </fieldset>
@@ -150,14 +150,10 @@ button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
     p.textContent = `${info.kind_label}・Nゲージ（1/150）の大きさ：長さ ${fmt(info.length)}mm × 幅 ${fmt(info.width)}mm × 高さ ${fmt(info.height)}mm`;
     box.append(h, p);
 
-    const easy = document.querySelector('input[name="shape"][value="easy"]');
-    const simple = document.querySelector('input[name="shape"][value="simple"]');
     if (info.has_model) {
-      easy.checked = true;
-      $("#shapeHint").textContent = "「紙で作りやすい形」は、3Dモデルを1つの向きから見た形の“つつ”にします（部品3つ）。「3Dモデルの形のまま」はそっくりですが、部品がとても多くなることがあります。「かんたんな形」は種類ごとの箱の形です。";
+      $("#shapeHint").textContent = "子供向け：部品3つの“つつ”の形で、親子ではじめてでも作れます。大人向け：同じ“つつ”で、形の角をくわしく残します。忠実再現：3Dモデルの形をそのまま展開します（部品がとても多く、上級者向け。A4だけ）。";
     } else {
       $("#shapeSet").hidden = true;
-      simple.checked = true;
     }
     $("#setup").hidden = false;
     $("#options").hidden = false;
@@ -166,15 +162,15 @@ button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
   }
 
   function syncPaper() {
-    const shape = document.querySelector('input[name="shape"]:checked').value;
+    const level = document.querySelector('input[name="level"]:checked').value;
     const a3 = document.querySelector('input[name="paper"][value="A3"]');
-    a3.disabled = shape === "model";
+    a3.disabled = level === "faithful";
     if (a3.disabled && a3.checked) document.querySelector('input[name="paper"][value="A4"]').checked = true;
   }
-  document.querySelectorAll('input[name="shape"]').forEach((el) => el.addEventListener("change", () => { syncPaper(); make(); }));
+  document.querySelectorAll('input[name="level"]').forEach((el) => el.addEventListener("change", () => { syncPaper(); make(); }));
 
   async function make() {
-    const shape = document.querySelector('input[name="shape"]:checked').value;
+    const level = document.querySelector('input[name="level"]:checked').value;
     const paper = document.querySelector('input[name="paper"]:checked').value;
     const btn = $("#make");
     btn.disabled = true;
@@ -183,7 +179,7 @@ button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
     $("#ready").hidden = true;
     $("#pages").textContent = "";
     try {
-      const res = await fetch(`${base}/nets?shape=${shape}&paper=${paper}`, { cache: "no-store" });
+      const res = await fetch(`${base}/nets?level=${level}&paper=${paper}`, { cache: "no-store" });
       if (!res.ok) throw new Error((await message(res)) || "展開図を作れませんでした。");
       const data = await res.json();
       document.documentElement.style.setProperty("--paper-w", data.paper === "A3" ? "297mm" : "210mm");
@@ -219,7 +215,7 @@ button.sub{background:#fff;color:var(--accent);border:2px solid var(--accent)}
     } catch (err) {
       $("#makeStatus").textContent = err.message;
       $("#makeStatus").className = "error";
-      if (shape !== "simple") $("#makeStatus").textContent += "（ほかの形なら作れることがあります）";
+      if (info && info.has_model) $("#makeStatus").textContent += "（ほかのむずかしさなら作れることがあります）";
     } finally {
       btn.disabled = false;
     }

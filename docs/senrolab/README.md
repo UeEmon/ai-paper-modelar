@@ -19,14 +19,17 @@ SenroLab は「紙で作る」で利用者をこちらのページに渡す。Se
    本文は `/v1/nets` の `source`・`scale`・`object`・`notice` に、任意の `obj`（1MBまで）・`mtl` を足したもの。
    応答 `201 { "id", "path": "/s/<id>", "expires_at" }`
 4. SenroLab が `{PAPERCRAFT_PUBLIC_URL}/s/<id>` を新しいタブで開く
-5. ページ（`app/static/senrolab.html`）が `GET /s/<id>/data` と `GET /s/<id>/nets?shape=easy|model|simple&paper=A4|A3` を呼び、
-   展開図を並べて印刷する。展開図は id・形・用紙ごとに1回だけ作って覚える
-   - `easy`（紙で作りやすい形。3Dモデルがあるときの既定）: 3Dモデルを升目にして中身を詰め、
-     いちばん元の形に近い向きに押し出した「つつ（角柱）」にする（`app/paper_shape.py`・`app/prism_nets.py`）。
-     部品は、まわりの帯とふた2枚の3つで、帯の面は元のモデルの近い所の色で塗る。車両（`kind: vehicle`）は長さの向きに押し出す。
-     RTM の車両・設置物（.ngto も）のように、細かい・重なった・閉じていないモデルでも作れる（三角形200,000まで、OBJ 1MBまで）
-   - `model`（3Dモデルの形のまま）: `/v1/mesh-nets` と同じ。閉じた三角形3,000以下のモデルだけ
-   - `simple`（かんたんな形）: `/v1/nets` と同じ。種類と寸法だけから作る
+5. ページ（`app/static/senrolab.html`）が `GET /s/<id>/data` と `GET /s/<id>/nets?level=kids|adult|faithful&paper=A4|A3` を呼び、
+   展開図を並べて印刷する。展開図は id・むずかしさ・用紙ごとに1回だけ作って覚える。むずかしさは3段階
+   （3Dモデルがないときは、どれでも種類と寸法から作る「かんたんな形」＝ `/v1/nets` と同じ）:
+   - `kids`（子供向け。既定）: 3Dモデルを升目にして中身を詰め、いちばん元の形に近い向きに押し出した
+     「つつ（角柱）」にする（`app/paper_shape.py`・`app/prism_nets.py`）。部品は、まわりの帯とふた2枚の3つで、
+     断面は角8つまで。帯の面は元のモデルの近い所の色で塗る。車両（`kind: vehicle`）は長さの向きに押し出す
+   - `adult`（大人向け）: 同じ「つつ」で、断面の角を20まで残す
+   - `faithful`（忠実再現。A4だけ）: 閉じた三角形3,000以下のモデルは `/v1/mesh-nets` と同じくそのまま展開する。
+     閉じていない・細かいモデルは、升目で外側の殻（閉じた三角形2,400以下）を作ってから展開する
+   - RTM の車両・設置物（.ngto も）のように、細かい・重なった・閉じていないモデルでも作れる（三角形200,000まで、OBJ 1MBまで）
+   - 前の版の `shape=easy|model|simple` も受け付ける（easy=adult、model=faithful）
    - 応答には `steps`（つくりかた）と `parts`（部品の数。ページで「むずかしさ」の目安に使う）も入る
 
 - id は推測できない乱数（`secrets.token_urlsafe(18)`）。預かった物はメモリだけに置き、24時間か、200件を超えたら古い順に消える。

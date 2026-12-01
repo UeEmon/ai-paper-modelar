@@ -32,9 +32,12 @@ def _lighten(hex_color: str) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
-def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str) -> dict:
+LEVEL_LABELS = {"kids": "子供向け", "adult": "大人向け"}
+
+
+def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str, detail: str = "kids") -> dict:
     try:
-        prism = paper_shape.build_prism(obj, along_length=kind == "vehicle")
+        prism = paper_shape.build_prism(obj, along_length=kind == "vehicle", detail=detail)
         colors = parse_mtl(mtl.encode("utf-8")) if mtl else {}
     except MeshError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -83,7 +86,7 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
     ]
     warnings = ["3Dモデルを、紙で組み立てやすい「つつ」の形にしました。細かい所は省いています"]
     if prism.fill_ratio < 0.6:
-        warnings.append("元の形とはだいぶ違います。「かんたんな形」や「3Dモデルの形のまま」も試してください")
+        warnings.append("元の形とはだいぶ違います。「忠実再現」も試してください")
     for p in parts:
         if p.w > max_w or p.h > max_h:
             warnings.append(f"「{p.label}」が用紙（{paper}）に収まりません。大きい用紙で印刷してください")
@@ -98,7 +101,7 @@ def prism_nets(name: str, kind: str, obj: str, mtl: str, paper: str, notice: str
     if len(pages) > MAX_PAGES:
         raise HTTPException(422, "展開図が20枚を超えます。大きさを小さくしてください")
     extra = block(MARGIN, MARGIN + HEADER + top)
-    title = f"{name}（{KIND_LABELS.get(kind, 'その他')}・紙で作りやすい形・1/150・長さ{f(length)}mm）"
+    title = f"{name}（{KIND_LABELS.get(kind, 'その他')}・{LEVEL_LABELS[detail]}・1/150・長さ{f(length)}mm）"
     return {
         "pages": [page_svg(placed, title, paper, i + 1, len(pages), notice, extra if i == len(pages) - 1 else "")
                   for i, placed in enumerate(pages)],

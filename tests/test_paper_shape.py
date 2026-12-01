@@ -44,7 +44,7 @@ MTL = "newmtl blue\nKd 0.1 0.3 0.7\nnewmtl grey\nKd 0.6 0.6 0.6\nnewmtl wheel\nK
 def test_train_becomes_prism_along_length():
     p = build_prism(train_car(), along_length=True)
     assert p.axis == 0 and abs(p.length - 133) < 0.5
-    assert 3 <= len(p.polygon) <= 14
+    assert 3 <= len(p.polygon) <= 20
     assert "blue" in p.side_materials and "grey" in p.side_materials
 
 
@@ -76,8 +76,20 @@ def test_handoff_easy_shape(monkeypatch):
     base = res.json()["path"]
     data = client.get(base + "/data").json()
     assert data["has_model"]
-    easy = client.get(base + "/nets?shape=easy&paper=A4").json()
-    assert easy["shape"] == "easy" and easy["parts"] == 3
-    assert "ふたA" in "".join(easy["pages"]) and "つくりかた" in easy["pages"][-1]
-    a3 = client.get(base + "/nets?shape=easy&paper=A3").json()
-    assert 'width="297mm"' in a3["pages"][0]
+    kids = client.get(base + "/nets?level=kids&paper=A4").json()
+    assert kids["level"] == "kids" and kids["parts"] == 3
+    assert "ふたA" in "".join(kids["pages"]) and "子供向け" in kids["pages"][0] and "つくりかた" in kids["pages"][-1]
+    adult = client.get(base + "/nets?level=adult&paper=A3").json()
+    assert 'width="297mm"' in adult["pages"][0] and "大人向け" in adult["pages"][0]
+    # 忠実再現: 閉じていないモデルでも、外側の殻にして展開する（A4 だけ）
+    faithful = client.get(base + "/nets?level=faithful&paper=A3").json()
+    assert faithful["level"] == "faithful" and faithful["paper"] == "A4" and faithful["parts"] >= 1
+    assert "升目" in faithful["warnings"][0]
+    # 前の版の shape も使える
+    assert client.get(base + "/nets?shape=easy").json()["level"] == "adult"
+
+
+def test_kids_outline_is_simpler_than_adult():
+    obj = train_car()
+    assert len(build_prism(obj, True, "kids").polygon) <= 8
+    assert len(build_prism(obj, True, "kids").polygon) <= len(build_prism(obj, True, "adult").polygon)
